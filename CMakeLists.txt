@@ -68,6 +68,7 @@ add_library(xmpp_persistence STATIC
     src/xmp_platform.c
     src/sqlite/xmp_sqlite.c
     src/sqlite/xmp_sqlite_archive.c
+    src/sqlite/xmp_sqlite_room.c
     ${XMP_MIGRATIONS_HEADER})
 target_include_directories(xmpp_persistence PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -104,7 +105,7 @@ if(XMP_BUILD_TESTS)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_migrations_header.cmake")
 
     add_executable(test_contract_sqlite tests/test_contract_sqlite.c
-        tests/contract_archive.c tests/test_support.c)
+        tests/contract_archive.c tests/contract_room.c tests/test_support.c)
     target_link_libraries(test_contract_sqlite PRIVATE
         xmpp_persistence xmp_sqlite3)
     target_include_directories(test_contract_sqlite PRIVATE

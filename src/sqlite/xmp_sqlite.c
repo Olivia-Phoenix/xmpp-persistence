@@ -59,6 +59,33 @@ xmp_status xmp_sqlite_fail(xmp_sqlite_impl *impl, xmp_error *err,
     return code;
 }
 
+xmp_status xmp_sqlite_sp_begin(sqlite3 *db, xmp_error *err)
+{
+    if (!db) {
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    return xmp_sqlite_exec(db, "SAVEPOINT xmp_op;", err);
+}
+
+xmp_status xmp_sqlite_sp_commit(sqlite3 *db, xmp_error *err)
+{
+    if (!db) {
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    return xmp_sqlite_exec(db, "RELEASE SAVEPOINT xmp_op;", err);
+}
+
+void xmp_sqlite_sp_rollback(sqlite3 *db)
+{
+    if (!db) {
+        return;
+    }
+    (void)sqlite3_exec(db,
+                       "ROLLBACK TO SAVEPOINT xmp_op; "
+                       "RELEASE SAVEPOINT xmp_op;",
+                       NULL, NULL, NULL);
+}
+
 xmp_status xmp_sqlite_require_write(xmp_txn *tx, xmp_sqlite_txn **state,
                                     xmp_error *err)
 {
@@ -257,6 +284,7 @@ static void sqlite_close(xmp_persistence *p)
     xmp_sqlite_impl *impl = (xmp_sqlite_impl *)p->impl;
     if (impl) {
         xmp_sqlite_finalize_archive(impl);
+        xmp_sqlite_finalize_room(impl);
         if (impl->write_db) {
             sqlite3_close(impl->write_db);
             impl->write_db = NULL;
@@ -417,6 +445,15 @@ static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
     .redact = xmp_sqlite_redact,
     .trim = xmp_sqlite_trim,
     .purge_archive = xmp_sqlite_purge_archive,
+    .room_claim = xmp_sqlite_room_claim,
+    .room_get = xmp_sqlite_room_get,
+    .room_list = xmp_sqlite_room_list,
+    .room_get_config = xmp_sqlite_room_get_config,
+    .room_set_config = xmp_sqlite_room_set_config,
+    .room_configure = xmp_sqlite_room_configure,
+    .room_set_subject = xmp_sqlite_room_set_subject,
+    .room_destroy = xmp_sqlite_room_destroy,
+    .room_sweep_expired = xmp_sqlite_room_sweep_expired,
 };
 
 xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,
@@ -520,6 +557,10 @@ xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,
     if (status != XMP_OK) {
         goto fail;
     }
+    status = xmp_sqlite_prepare_room(impl, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
 
     xmp_mutex_init(&impl->mutex);
     mutex_ready = true;
@@ -536,6 +577,7 @@ fail:
         xmp_mutex_destroy(&impl->mutex);
     }
     xmp_sqlite_finalize_archive(impl);
+    xmp_sqlite_finalize_room(impl);
     if (impl->write_db) {
         sqlite3_close(impl->write_db);
         impl->write_db = NULL;

@@ -262,3 +262,213 @@ xmp_status xmp_purge_archive(xmp_txn *tx, const char *archive,
     }
     return status;
 }
+
+xmp_status xmp_room_claim(xmp_txn *tx, const char *jid, const char *owner,
+                          int64_t now, int64_t timeout_ms, xmp_room *out,
+                          bool *created, xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (created) {
+        *created = false;
+    }
+    if (!tx || !out || !created) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_claim) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->room_claim(tx, jid, owner, now, timeout_ms,
+                                            out, created, err);
+    if (status != XMP_OK) {
+        memset(out, 0, sizeof(*out));
+        *created = false;
+    }
+    return status;
+}
+
+xmp_status xmp_room_get(xmp_txn *tx, const char *jid, xmp_room *out,
+                        bool *found, xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (found) {
+        *found = false;
+    }
+    if (!tx || !out || !found) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_get) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->room_get(tx, jid, out, found, err);
+    if (status != XMP_OK) {
+        memset(out, 0, sizeof(*out));
+        *found = false;
+    }
+    return status;
+}
+
+xmp_status xmp_room_list_op(xmp_txn *tx, bool filter_state,
+                            xmp_room_state state, xmp_room_list *out,
+                            xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_list) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status =
+        tx->ops->room_list(tx, filter_state, state, out, err);
+    if (status != XMP_OK) {
+        memset(out, 0, sizeof(*out));
+    }
+    return status;
+}
+
+xmp_status xmp_room_get_config(xmp_txn *tx, const char *jid,
+                               xmp_room_fields *out, xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_get_config) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->room_get_config(tx, jid, out, err);
+    if (status != XMP_OK) {
+        memset(out, 0, sizeof(*out));
+    }
+    return status;
+}
+
+xmp_status xmp_room_set_config(xmp_txn *tx, const char *jid,
+                               const xmp_room_field *fields,
+                               size_t field_count, xmp_room *out,
+                               xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_set_config) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->room_set_config(
+        tx, jid, fields, field_count, out, err);
+    if (status != XMP_OK) {
+        memset(out, 0, sizeof(*out));
+    }
+    return status;
+}
+
+xmp_status xmp_room_configure(xmp_txn *tx, const char *jid,
+                              const xmp_room_field *fields,
+                              size_t field_count, xmp_room *out,
+                              xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_configure) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->room_configure(tx, jid, fields, field_count,
+                                                out, err);
+    if (status != XMP_OK) {
+        memset(out, 0, sizeof(*out));
+    }
+    return status;
+}
+
+xmp_status xmp_room_set_subject(xmp_txn *tx, const char *jid,
+                                const char *subject, int64_t now,
+                                bool *changed, xmp_error *err)
+{
+    if (changed) {
+        *changed = false;
+    }
+    if (!tx || !changed) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_set_subject) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status =
+        tx->ops->room_set_subject(tx, jid, subject, now, changed, err);
+    if (status != XMP_OK) {
+        *changed = false;
+    }
+    return status;
+}
+
+xmp_status xmp_room_destroy(xmp_txn *tx, const char *jid, bool *destroyed,
+                            xmp_error *err)
+{
+    if (destroyed) {
+        *destroyed = false;
+    }
+    if (!tx || !destroyed) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_destroy) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->room_destroy(tx, jid, destroyed, err);
+    if (status != XMP_OK) {
+        *destroyed = false;
+    }
+    return status;
+}
+
+xmp_status xmp_room_sweep_expired(xmp_txn *tx, int64_t now,
+                                  xmp_string_list *removed, xmp_error *err)
+{
+    if (removed) {
+        memset(removed, 0, sizeof(*removed));
+    }
+    if (!tx || !removed) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_sweep_expired) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status =
+        tx->ops->room_sweep_expired(tx, now, removed, err);
+    if (status != XMP_OK) {
+        memset(removed, 0, sizeof(*removed));
+    }
+    return status;
+}

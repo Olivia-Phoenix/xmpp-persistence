@@ -37,6 +37,25 @@ typedef struct {
     sqlite3_stmt *stmt_trim_boundary;
     sqlite3_stmt *stmt_trim_prefix;
     sqlite3_stmt *stmt_delete_archive;
+
+    sqlite3_stmt *stmt_room_insert;
+    sqlite3_stmt *stmt_room_gen_select;
+    sqlite3_stmt *stmt_room_gen_upsert;
+    sqlite3_stmt *stmt_room_owner_insert;
+    sqlite3_stmt *stmt_room_select;
+    sqlite3_stmt *stmt_room_list_all;
+    sqlite3_stmt *stmt_room_list_state;
+    sqlite3_stmt *stmt_room_state_select;
+    sqlite3_stmt *stmt_room_exists;
+    sqlite3_stmt *stmt_room_activate;
+    sqlite3_stmt *stmt_room_config_delete;
+    sqlite3_stmt *stmt_room_config_insert;
+    sqlite3_stmt *stmt_room_config_list;
+    sqlite3_stmt *stmt_room_subject_select;
+    sqlite3_stmt *stmt_room_subject_update;
+    sqlite3_stmt *stmt_room_expire_list;
+    sqlite3_stmt *stmt_room_expire_delete;
+    sqlite3_stmt *stmt_room_destroy;
 } xmp_sqlite_impl;
 
 typedef struct {
@@ -59,6 +78,19 @@ void xmp_stmt_reset(sqlite3_stmt *stmt);
 xmp_status xmp_sqlite_prepare_archive(xmp_sqlite_impl *impl, xmp_error *err);
 void xmp_sqlite_finalize_archive(xmp_sqlite_impl *impl);
 
+xmp_status xmp_sqlite_sp_begin(sqlite3 *db, xmp_error *err);
+xmp_status xmp_sqlite_sp_commit(sqlite3 *db, xmp_error *err);
+void xmp_sqlite_sp_rollback(sqlite3 *db);
+
+xmp_status xmp_sqlite_prepare_room(xmp_sqlite_impl *impl, xmp_error *err);
+void xmp_sqlite_finalize_room(xmp_sqlite_impl *impl);
+
+xmp_status xmp_sqlite_room_load(xmp_sqlite_impl *impl, xmp_sqlite_txn *tx,
+                                const char *jid, xmp_room *out, bool *found,
+                                xmp_error *err);
+xmp_status xmp_sqlite_room_exists(xmp_sqlite_txn *tx, const char *jid,
+                                  bool *exists, xmp_error *err);
+
 xmp_status xmp_sqlite_new_uid(xmp_persistence *p, char out[XMP_UID_BUF],
                               xmp_error *err);
 xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
@@ -79,5 +111,33 @@ xmp_status xmp_sqlite_trim(xmp_txn *tx, const char *archive,
                            xmp_error *err);
 xmp_status xmp_sqlite_purge_archive(xmp_txn *tx, const char *archive,
                                     int64_t *deleted, xmp_error *err);
+
+xmp_status xmp_sqlite_room_claim(xmp_txn *tx, const char *jid,
+                                 const char *owner, int64_t now,
+                                 int64_t timeout_ms, xmp_room *out,
+                                 bool *created, xmp_error *err);
+xmp_status xmp_sqlite_room_get(xmp_txn *tx, const char *jid, xmp_room *out,
+                               bool *found, xmp_error *err);
+xmp_status xmp_sqlite_room_list(xmp_txn *tx, bool filter_state,
+                                xmp_room_state state, xmp_room_list *out,
+                                xmp_error *err);
+xmp_status xmp_sqlite_room_get_config(xmp_txn *tx, const char *jid,
+                                      xmp_room_fields *out, xmp_error *err);
+xmp_status xmp_sqlite_room_set_config(xmp_txn *tx, const char *jid,
+                                      const xmp_room_field *fields,
+                                      size_t field_count, xmp_room *out,
+                                      xmp_error *err);
+xmp_status xmp_sqlite_room_configure(xmp_txn *tx, const char *jid,
+                                     const xmp_room_field *fields,
+                                     size_t field_count, xmp_room *out,
+                                     xmp_error *err);
+xmp_status xmp_sqlite_room_set_subject(xmp_txn *tx, const char *jid,
+                                       const char *subject, int64_t now,
+                                       bool *changed, xmp_error *err);
+xmp_status xmp_sqlite_room_destroy(xmp_txn *tx, const char *jid,
+                                   bool *destroyed, xmp_error *err);
+xmp_status xmp_sqlite_room_sweep_expired(xmp_txn *tx, int64_t now,
+                                         xmp_string_list *removed,
+                                         xmp_error *err);
 
 #endif
