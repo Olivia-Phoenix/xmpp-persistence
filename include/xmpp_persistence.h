@@ -247,6 +247,9 @@ void xmp_graft_result_free(xmp_graft_result *result);
 void xmp_close(xmp_persistence *p);
 xmp_status xmp_read_begin(xmp_persistence *p, xmp_txn **out, xmp_error *err);
 xmp_status xmp_write_begin(xmp_persistence *p, xmp_txn **out, xmp_error *err);
+/* xmp_commit always consumes tx, including when it returns an error: on
+ * failure it rolls back and frees tx. Never call xmp_rollback(tx) after
+ * xmp_commit(tx, ...). xmp_rollback also consumes tx. */
 xmp_status xmp_commit(xmp_txn *tx, xmp_error *err);
 void xmp_rollback(xmp_txn *tx);
 

@@ -157,6 +157,10 @@ Callers must commit a write transaction before emitting or acking a stanza
 stream write: do the I/O outside the transaction so other writers are not
 blocked.
 
+`xmp_commit` and `xmp_rollback` consume the transaction handle. `xmp_commit`
+also consumes it when it returns an error (it rolls back first), so never call
+`xmp_rollback` on the same pointer after a failed commit.
+
 `xmp_room_list` and `xmp_orphan_list` are the callable spellings for the
 operations whose names collide with their result typedefs; the header maps them
 to `xmp_room_list_op` / `xmp_orphan_list_op` through function-like macros.

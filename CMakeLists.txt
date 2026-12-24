@@ -94,7 +94,8 @@ if(XMP_BUILD_TESTS)
     target_link_libraries(test_sqlite_open PRIVATE
         xmpp_persistence xmp_sqlite3)
     target_include_directories(test_sqlite_open PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(test_sqlite_open PRIVATE
         XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
     if(NOT WIN32)

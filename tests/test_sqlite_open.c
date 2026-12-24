@@ -6,6 +6,8 @@
 #include "test_support.h"
 #include "xmpp_persistence.h"
 #include "xmpp_persistence_sqlite.h"
+#include "xmp_internal.h"
+#include "sqlite/xmp_sqlite_internal.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -454,6 +456,43 @@ static int test_close_with_open_write_txn(void)
     return 0;
 }
 
+static int test_commit_failure_consumes_tx_and_unlocks(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_txn *tx = NULL;
+    char uid[XMP_UID_BUF];
+
+    XMP_CHECK(xmp_test_db_path(&db, "commit-fail") == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    XMP_CHECK(xmp_write_begin(p, &tx, &e) == XMP_OK);
+
+    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)p->impl;
+    XMP_REQUIRE(sqlite3_exec(
+                    impl->write_db,
+                    "PRAGMA defer_foreign_keys=ON;"
+                    "INSERT INTO room_config (room, var, value) "
+                    "VALUES ('missing@muc', 'k', 'v');",
+                    NULL, NULL, NULL) == SQLITE_OK);
+
+    XMP_CHECK(xmp_commit(tx, &e) == XMP_UNAVAILABLE);
+    /* xmp_commit consumed tx on failure; never call xmp_rollback(tx). */
+    tx = NULL;
+
+    /* The mutex was released and the same handle is usable again. */
+    XMP_CHECK(xmp_write_begin(p, &tx, &e) == XMP_OK);
+    xmp_test_uid(uid, 912);
+    xmp_new_message m = xmp_test_msg("bob@x", 456, "<message>ok</message>", "ok");
+    xmp_append_result r;
+    XMP_CHECK(xmp_append(tx, "alice@x", uid, &m, &r, &e) == XMP_OK && r.stored);
+    XMP_CHECK(xmp_commit(tx, &e) == XMP_OK);
+
+    xmp_close(p);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
 static int test_free_helpers_zero_safe(void)
 {
     xmp_archive_page page;
@@ -515,6 +554,7 @@ int main(void)
     failures += test_open_unicode_path() != 0;
     failures += test_close_with_open_read_txn() != 0;
     failures += test_close_with_open_write_txn() != 0;
+    failures += test_commit_failure_consumes_tx_and_unlocks() != 0;
     failures += test_free_helpers_zero_safe() != 0;
 
     if (failures != 0) {
