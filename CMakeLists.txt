@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.16)
 project(xmpp_persistence VERSION 0.1.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
@@ -164,8 +164,8 @@ if(XMP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_compile_definitions(test_sqlite_helpers PRIVATE
         XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp"
-        XMP_CRASH_WRITER_PATH="$<PATH:CMAKE_PATH,$<TARGET_FILE:xmp_crash_writer>>"
-        XMP_LOCK_PROBE_PATH="$<PATH:CMAKE_PATH,$<TARGET_FILE:xmp_lock_probe>>")
+        XMP_CRASH_WRITER_PATH="$<TARGET_FILE:xmp_crash_writer>"
+        XMP_LOCK_PROBE_PATH="$<TARGET_FILE:xmp_lock_probe>")
     if(NOT WIN32)
         target_link_libraries(test_sqlite_helpers PRIVATE Threads::Threads)
     endif()
