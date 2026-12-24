@@ -1,0 +1,368 @@
+#include <sqlite3.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "test_support.h"
+#include "xmpp_persistence.h"
+#include "xmpp_persistence_sqlite.h"
+
+static int raw_exec(sqlite3 *db, const char *sql)
+{
+    return sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK ? 0 : 1;
+}
+
+static int raw_make_db_with_user_version(const char *path, int version)
+{
+    sqlite3 *db = NULL;
+    char sql[64];
+    int rc = sqlite3_open_v2(path, &db,
+                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+                             NULL);
+    if (rc != SQLITE_OK) {
+        if (db) {
+            sqlite3_close(db);
+        }
+        return 1;
+    }
+    snprintf(sql, sizeof(sql), "PRAGMA user_version = %d;", version);
+    int failed = raw_exec(db, sql);
+    sqlite3_close(db);
+    return failed;
+}
+
+static int raw_pragma_int(sqlite3 *db, const char *sql, int *value)
+{
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return 1;
+    }
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        return 1;
+    }
+    *value = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return 0;
+}
+
+static int raw_pragma_text(sqlite3 *db, const char *sql, char *out,
+                           size_t out_size)
+{
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return 1;
+    }
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        return 1;
+    }
+    const unsigned char *text = sqlite3_column_text(stmt, 0);
+    if (!text) {
+        sqlite3_finalize(stmt);
+        return 1;
+    }
+    int n = snprintf(out, out_size, "%s", (const char *)text);
+    sqlite3_finalize(stmt);
+    if (n < 0 || (size_t)n >= out_size) {
+        return 1;
+    }
+    return 0;
+}
+
+static int raw_count_objects(sqlite3 *db, const char *type)
+{
+    sqlite3_stmt *stmt = NULL;
+    const char *sql =
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = ?1;";
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return -1;
+    }
+    sqlite3_bind_text(stmt, 1, type, -1, SQLITE_STATIC);
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        return -1;
+    }
+    int count = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return count;
+}
+
+static int raw_has_named_object(sqlite3 *db, const char *type,
+                                const char *name)
+{
+    sqlite3_stmt *stmt = NULL;
+    const char *sql =
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = ?1 AND name = ?2;";
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return 0;
+    }
+    sqlite3_bind_text(stmt, 1, type, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, name, -1, SQLITE_STATIC);
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        return 0;
+    }
+    int count = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return count > 0;
+}
+
+static int raw_check_tables(sqlite3 *db)
+{
+    static const char *const expected[] = {
+        "messages", "room_affiliations", "room_config",
+        "room_generations", "room_roles", "rooms",
+    };
+    sqlite3_stmt *stmt = NULL;
+    const char *sql =
+        "SELECT name FROM sqlite_master "
+        "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name;";
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return 1;
+    }
+    size_t index = 0;
+    int failed = 0;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const unsigned char *name = sqlite3_column_text(stmt, 0);
+        if (!name || index >= sizeof(expected) / sizeof(expected[0]) ||
+            strcmp((const char *)name, expected[index]) != 0) {
+            failed = 1;
+            break;
+        }
+        index++;
+    }
+    if (rc != SQLITE_DONE) {
+        failed = 1;
+    }
+    sqlite3_finalize(stmt);
+    if (index != sizeof(expected) / sizeof(expected[0])) {
+        failed = 1;
+    }
+    return failed;
+}
+
+static int raw_open_and_check_schema(const char *path)
+{
+    sqlite3 *db = NULL;
+    int failed = 0;
+    int value = 0;
+    char mode[32];
+
+    int rc = sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL);
+    if (rc != SQLITE_OK) {
+        if (db) {
+            sqlite3_close(db);
+        }
+        return 1;
+    }
+
+    if (raw_pragma_int(db, "PRAGMA user_version;", &value) != 0 || value != 1) {
+        failed = 1;
+    }
+    if (!failed &&
+        (raw_pragma_text(db, "PRAGMA journal_mode;", mode, sizeof(mode)) != 0 ||
+         strcmp(mode, "wal") != 0)) {
+        failed = 1;
+    }
+    if (!failed && raw_check_tables(db) != 0) {
+        failed = 1;
+    }
+    if (!failed && raw_count_objects(db, "trigger") != 1) {
+        failed = 1;
+    }
+    if (!failed &&
+        !raw_has_named_object(db, "trigger", "trg_messages_ts_monotonic")) {
+        failed = 1;
+    }
+    sqlite3_close(db);
+    return failed;
+}
+
+static int test_open_creates_schema_v1(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    XMP_CHECK(xmp_test_db_path(&db, "open-schema") == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK && p != NULL);
+    xmp_close(p);
+    XMP_CHECK(raw_open_and_check_schema(db.path) == 0);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
+static int test_open_refuses_newer_schema(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = (xmp_persistence *)1;
+    xmp_error e;
+    XMP_CHECK(xmp_test_db_path(&db, "open-newer") == 0);
+    XMP_CHECK(raw_make_db_with_user_version(db.path, 2) == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_UNAVAILABLE);
+    XMP_CHECK(p == NULL);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
+static int test_open_rejects_second_handle(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p1 = NULL, *p2 = NULL, *p3 = NULL;
+    xmp_error e;
+    XMP_CHECK(xmp_test_db_path(&db, "open-lock") == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p1, &e) == XMP_OK);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p2, &e) == XMP_UNAVAILABLE &&
+              p2 == NULL);
+    xmp_close(p1);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p3, &e) == XMP_OK);
+    xmp_close(p3);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
+static int test_transaction_lifecycle(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_txn *tx = NULL;
+    xmp_error e;
+
+    XMP_CHECK(xmp_test_db_path(&db, "txn") == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+
+    XMP_CHECK(xmp_write_begin(p, &tx, &e) == XMP_OK && tx != NULL);
+    XMP_CHECK(xmp_commit(tx, &e) == XMP_OK);
+    tx = NULL;
+
+    XMP_CHECK(xmp_read_begin(p, &tx, &e) == XMP_OK && tx != NULL);
+    XMP_CHECK(xmp_commit(tx, &e) == XMP_OK);
+    tx = NULL;
+
+    XMP_CHECK(xmp_write_begin(p, &tx, &e) == XMP_OK && tx != NULL);
+    xmp_rollback(tx);
+    tx = NULL;
+
+    XMP_CHECK(xmp_write_begin(NULL, &tx, &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(tx == NULL);
+    XMP_CHECK(xmp_read_begin(NULL, &tx, &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(tx == NULL);
+
+    xmp_close(p);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
+static int test_open_invalid_path(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p;
+    xmp_error e;
+    char missing[XMP_TEST_PATH_MAX + 64];
+
+    p = (xmp_persistence *)1;
+    XMP_CHECK(xmp_sqlite_open(NULL, &p, &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(p == NULL && e.code == XMP_INVALID_ARGUMENT);
+
+    p = (xmp_persistence *)1;
+    XMP_CHECK(xmp_sqlite_open("", &p, &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(p == NULL && e.code == XMP_INVALID_ARGUMENT);
+
+    p = (xmp_persistence *)1;
+    XMP_CHECK(xmp_sqlite_open(":memory:", &p, &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(p == NULL && e.code == XMP_INVALID_ARGUMENT);
+
+    p = (xmp_persistence *)1;
+    XMP_CHECK(xmp_sqlite_open("some.db", NULL, &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(e.code == XMP_INVALID_ARGUMENT);
+
+    XMP_CHECK(xmp_test_db_path(&db, "open-missing-dir") == 0);
+    snprintf(missing, sizeof(missing), "%s/no/such/parent/db.sqlite3",
+             db.path);
+    p = (xmp_persistence *)1;
+    XMP_CHECK(xmp_sqlite_open(missing, &p, &e) == XMP_UNAVAILABLE);
+    XMP_CHECK(p == NULL);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
+static int test_free_helpers_zero_safe(void)
+{
+    xmp_archive_page page;
+    xmp_room room;
+    xmp_room_list rooms;
+    xmp_room_fields fields;
+    xmp_string_list strings;
+    xmp_affiliation_list affiliations;
+    xmp_role_list roles;
+    xmp_orphan_list orphans;
+    xmp_graft_result graft;
+    xmp_error e;
+
+    memset(&page, 0, sizeof(page));
+    memset(&room, 0, sizeof(room));
+    memset(&rooms, 0, sizeof(rooms));
+    memset(&fields, 0, sizeof(fields));
+    memset(&strings, 0, sizeof(strings));
+    memset(&affiliations, 0, sizeof(affiliations));
+    memset(&roles, 0, sizeof(roles));
+    memset(&orphans, 0, sizeof(orphans));
+    memset(&graft, 0, sizeof(graft));
+
+    xmp_archive_page_free(&page);
+    xmp_archive_page_free(NULL);
+    xmp_room_free(&room);
+    xmp_room_free(NULL);
+    xmp_room_list_free(&rooms);
+    xmp_room_list_free(NULL);
+    xmp_room_fields_free(&fields);
+    xmp_room_fields_free(NULL);
+    xmp_string_list_free(&strings);
+    xmp_string_list_free(NULL);
+    xmp_affiliation_list_free(&affiliations);
+    xmp_affiliation_list_free(NULL);
+    xmp_role_list_free(&roles);
+    xmp_role_list_free(NULL);
+    xmp_orphan_list_free(&orphans);
+    xmp_orphan_list_free(NULL);
+    xmp_graft_result_free(&graft);
+    xmp_graft_result_free(NULL);
+
+    memset(&e, 0xAB, sizeof(e));
+    xmp_error_clear(&e);
+    XMP_CHECK(e.code == XMP_OK && e.kind == XMP_NF_NONE && e.id[0] == '\0');
+    xmp_error_clear(NULL);
+    xmp_close(NULL);
+    return 0;
+}
+
+int main(void)
+{
+    int failures = 0;
+    failures += test_open_creates_schema_v1() != 0;
+    failures += test_open_refuses_newer_schema() != 0;
+    failures += test_open_rejects_second_handle() != 0;
+    failures += test_transaction_lifecycle() != 0;
+    failures += test_open_invalid_path() != 0;
+    failures += test_free_helpers_zero_safe() != 0;
+
+    if (failures != 0) {
+        fprintf(stderr, "%d sqlite open test(s) failed\n", failures);
+        return 1;
+    }
+    puts("xmpp sqlite open tests ok");
+    return 0;
+}

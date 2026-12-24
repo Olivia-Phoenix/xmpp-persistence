@@ -1,8 +1,324 @@
 #ifndef XMPP_PERSISTENCE_H
 #define XMPP_PERSISTENCE_H
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define XMP_VERSION_STRING "0.1.0"
+#define XMP_UID_LEN 36
+#define XMP_UID_BUF 37
+#define XMP_MAX_PAGE 1000
+#define XMP_ERROR_ID_MAX 3200
+
+typedef struct xmp_persistence xmp_persistence;
+typedef struct xmp_txn xmp_txn;
 
 const char *xmp_version(void);
+
+typedef enum {
+    XMP_OK = 0,
+    XMP_NOT_FOUND,
+    XMP_INVALID_ARGUMENT,
+    XMP_WRONG_STATE,
+    XMP_UNAVAILABLE,
+    XMP_NO_MEMORY
+} xmp_status;
+
+typedef enum {
+    XMP_NF_NONE = 0,
+    XMP_NF_CURSOR,
+    XMP_NF_FILTER,
+    XMP_NF_ROOM,
+    XMP_NF_UID,
+    XMP_NF_ARCHIVE
+} xmp_not_found_kind;
+
+typedef struct {
+    xmp_status code;
+    xmp_not_found_kind kind;
+    char id[XMP_ERROR_ID_MAX];
+} xmp_error;
+
+void xmp_error_clear(xmp_error *err);
+
+typedef enum {
+    XMP_KIND_CHAT = 0,
+    XMP_KIND_GROUPCHAT = 1
+} xmp_kind;
+
+typedef struct {
+    const uint8_t *data;
+    size_t len;
+} xmp_bytes;
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+} xmp_owned_bytes;
+
+typedef struct {
+    const char *archive;
+    char uid[XMP_UID_BUF];
+} xmp_mirror_ref;
+
+typedef struct {
+    xmp_kind kind;
+    const char *with_jid;
+    int64_t ts;
+    xmp_bytes stanza;
+    const char *body;
+    const xmp_mirror_ref *mirror_of;
+} xmp_new_message;
+
+typedef struct {
+    bool stored;
+    int64_t ts;
+} xmp_append_result;
+
+typedef struct {
+    char uid[XMP_UID_BUF];
+    int64_t ts;
+    char *with_jid;
+    char *body;
+    xmp_owned_bytes stanza;
+} xmp_archived_message;
+
+typedef struct {
+    xmp_archived_message *items;
+    size_t count;
+    bool complete;
+    bool has_items;
+    char first_uid[XMP_UID_BUF];
+    char last_uid[XMP_UID_BUF];
+} xmp_archive_page;
+
+void xmp_archive_page_free(xmp_archive_page *page);
+
+typedef struct {
+    char first_uid[XMP_UID_BUF];
+    int64_t first_ts;
+    char last_uid[XMP_UID_BUF];
+    int64_t last_ts;
+} xmp_archive_bounds;
+
+typedef enum {
+    XMP_GC_NONE = 0,
+    XMP_GC_EXCLUDE = 1,
+    XMP_GC_INCLUDE = 2
+} xmp_groupchat_filter;
+
+typedef struct {
+    const char *with_jid;
+    bool has_start;
+    int64_t start;
+    bool has_end;
+    int64_t end;
+    const char *const *filter_ids;
+    size_t filter_id_count;
+    const char *filter_after_id;
+    const char *filter_before_id;
+    const char *rsm_after;
+    const char *rsm_before;
+    bool rsm_last_page;
+    xmp_groupchat_filter include_groupchat;
+    size_t limit;
+} xmp_archive_query;
+
+typedef enum {
+    XMP_ROOM_LOCKED = 0,
+    XMP_ROOM_ACTIVE = 1
+} xmp_room_state;
+
+typedef struct {
+    char *jid;
+    char *archive;
+    xmp_room_state state;
+    char *subject;
+    bool has_subject_changed_ts;
+    int64_t subject_changed_ts;
+    int64_t created_ts;
+    bool has_config_deadline_ts;
+    int64_t config_deadline_ts;
+} xmp_room;
+
+void xmp_room_free(xmp_room *room);
+
+typedef struct {
+    xmp_room *items;
+    size_t count;
+} xmp_room_list;
+
+void xmp_room_list_free(xmp_room_list *list);
+
+typedef struct {
+    char *var;
+    char *value;
+} xmp_room_field;
+
+typedef struct {
+    xmp_room_field *items;
+    size_t count;
+} xmp_room_fields;
+
+void xmp_room_fields_free(xmp_room_fields *fields);
+
+typedef struct {
+    char **items;
+    size_t count;
+} xmp_string_list;
+
+void xmp_string_list_free(xmp_string_list *list);
+
+typedef enum {
+    XMP_AFF_NONE = 0,
+    XMP_AFF_OWNER,
+    XMP_AFF_ADMIN,
+    XMP_AFF_MEMBER,
+    XMP_AFF_OUTCAST
+} xmp_affiliation;
+
+typedef enum {
+    XMP_NICK_KEEP = 0,
+    XMP_NICK_CLEAR,
+    XMP_NICK_SET
+} xmp_nick_action;
+
+typedef struct {
+    char *jid;
+    xmp_affiliation affiliation;
+    char *reserved_nick;
+} xmp_affiliation_entry;
+
+typedef struct {
+    xmp_affiliation_entry *items;
+    size_t count;
+} xmp_affiliation_list;
+
+void xmp_affiliation_list_free(xmp_affiliation_list *list);
+
+typedef enum {
+    XMP_ROLE_NONE = 0,
+    XMP_ROLE_MODERATOR,
+    XMP_ROLE_PARTICIPANT,
+    XMP_ROLE_VISITOR
+} xmp_role;
+
+typedef struct {
+    char *jid;
+    xmp_role role;
+} xmp_role_entry;
+
+typedef struct {
+    xmp_role_entry *items;
+    size_t count;
+} xmp_role_list;
+
+void xmp_role_list_free(xmp_role_list *list);
+
+typedef struct {
+    char *room;
+    int64_t generation;
+    char *archive;
+    int64_t messages;
+    int64_t first_ts;
+    int64_t last_ts;
+} xmp_orphan_archive;
+
+typedef struct {
+    xmp_orphan_archive *items;
+    size_t count;
+} xmp_orphan_list;
+
+void xmp_orphan_list_free(xmp_orphan_list *list);
+
+typedef struct {
+    char *target;
+    int64_t moved;
+    int64_t mirrors;
+} xmp_graft_result;
+
+void xmp_graft_result_free(xmp_graft_result *result);
+
+void xmp_close(xmp_persistence *p);
+xmp_status xmp_read_begin(xmp_persistence *p, xmp_txn **out, xmp_error *err);
+xmp_status xmp_write_begin(xmp_persistence *p, xmp_txn **out, xmp_error *err);
+xmp_status xmp_commit(xmp_txn *tx, xmp_error *err);
+void xmp_rollback(xmp_txn *tx);
+
+xmp_status xmp_new_uid(xmp_persistence *p, char out[XMP_UID_BUF], xmp_error *err);
+xmp_status xmp_append(xmp_txn *tx, const char *archive, const char *uid,
+                      const xmp_new_message *entry, xmp_append_result *out,
+                      xmp_error *err);
+xmp_status xmp_page(xmp_txn *tx, const char *archive, const xmp_archive_query *q,
+                    xmp_archive_page *out, xmp_error *err);
+xmp_status xmp_bounds(xmp_txn *tx, const char *archive, xmp_archive_bounds *out,
+                      bool *has_bounds, xmp_error *err);
+xmp_status xmp_exists(xmp_txn *tx, const char *archive, const char *uid,
+                      bool *exists, xmp_error *err);
+xmp_status xmp_redact(xmp_txn *tx, const char *archive, const char *uid,
+                      bool *redacted, xmp_error *err);
+xmp_status xmp_trim(xmp_txn *tx, const char *archive, int64_t keep_since,
+                    int64_t *deleted, xmp_error *err);
+xmp_status xmp_purge_archive(xmp_txn *tx, const char *archive, int64_t *deleted,
+                             xmp_error *err);
+
+xmp_status xmp_room_claim(xmp_txn *tx, const char *jid, const char *owner,
+                          int64_t now, int64_t timeout_ms, xmp_room *out,
+                          bool *created, xmp_error *err);
+xmp_status xmp_room_get(xmp_txn *tx, const char *jid, xmp_room *out, bool *found,
+                        xmp_error *err);
+xmp_status xmp_room_list_op(xmp_txn *tx, bool filter_state,
+                            xmp_room_state state, xmp_room_list *out,
+                            xmp_error *err);
+/* C shares one namespace for typedefs and functions; xmp_room_list is both
+ * the result type and the locked operation name. The function-like macro
+ * keeps the callable spelling without renaming the type. */
+#define xmp_room_list(...) xmp_room_list_op(__VA_ARGS__)
+xmp_status xmp_room_get_config(xmp_txn *tx, const char *jid, xmp_room_fields *out,
+                               xmp_error *err);
+xmp_status xmp_room_set_config(xmp_txn *tx, const char *jid,
+                               const xmp_room_field *fields, size_t field_count,
+                               xmp_room *out, xmp_error *err);
+xmp_status xmp_room_configure(xmp_txn *tx, const char *jid,
+                              const xmp_room_field *fields, size_t field_count,
+                              xmp_room *out, xmp_error *err);
+xmp_status xmp_room_set_subject(xmp_txn *tx, const char *jid, const char *subject,
+                                int64_t now, bool *changed, xmp_error *err);
+xmp_status xmp_room_destroy(xmp_txn *tx, const char *jid, bool *destroyed,
+                            xmp_error *err);
+xmp_status xmp_room_sweep_expired(xmp_txn *tx, int64_t now,
+                                  xmp_string_list *removed, xmp_error *err);
+xmp_status xmp_room_affiliation(xmp_txn *tx, const char *jid, const char *bare,
+                                xmp_affiliation *affiliation, xmp_error *err);
+xmp_status xmp_room_set_affiliation(xmp_txn *tx, const char *jid, const char *bare,
+                                    xmp_affiliation affiliation,
+                                    xmp_nick_action nick_action, const char *nick,
+                                    xmp_error *err);
+xmp_status xmp_room_list_affiliations(xmp_txn *tx, const char *jid,
+                                      xmp_affiliation_list *out, xmp_error *err);
+xmp_status xmp_room_role(xmp_txn *tx, const char *jid, const char *bare,
+                         xmp_role *role, xmp_error *err);
+xmp_status xmp_room_set_role(xmp_txn *tx, const char *jid, const char *bare,
+                             xmp_role role, xmp_error *err);
+xmp_status xmp_room_list_roles(xmp_txn *tx, const char *jid, xmp_role_list *out,
+                               xmp_error *err);
+
+xmp_status xmp_orphan_list_op(xmp_txn *tx, xmp_orphan_list *out,
+                              xmp_error *err);
+/* Same typedef/function name collision as xmp_room_list above. */
+#define xmp_orphan_list(...) xmp_orphan_list_op(__VA_ARGS__)
+xmp_status xmp_orphan_delete(xmp_txn *tx, const char *room, int64_t generation,
+                             int64_t *deleted, xmp_error *err);
+xmp_status xmp_room_graft(xmp_txn *tx, const char *room, int64_t generation,
+                          xmp_graft_result *out, xmp_error *err);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

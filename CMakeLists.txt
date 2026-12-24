@@ -25,10 +25,59 @@ if(XMP_WARNINGS_AS_ERRORS)
     endif()
 endif()
 
-add_library(xmpp_persistence STATIC src/xmp_version.c)
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+endif()
+
+add_library(xmp_sqlite3 STATIC third_party/sqlite/sqlite3.c)
+target_include_directories(xmp_sqlite3 PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite)
+target_compile_definitions(xmp_sqlite3 PRIVATE
+    SQLITE_THREADSAFE=1
+    SQLITE_OMIT_LOAD_EXTENSION
+    SQLITE_DQS=0
+    SQLITE_DEFAULT_FOREIGN_KEYS=1)
+if(MSVC)
+    target_compile_options(xmp_sqlite3 PRIVATE /w)
+else()
+    target_compile_options(xmp_sqlite3 PRIVATE -w)
+endif()
+
+set(XMP_MIGRATIONS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/sqlite/migrations")
+set(XMP_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(XMP_MIGRATIONS_HEADER
+    "${XMP_GENERATED_DIR}/xmp_migrations_generated.h")
+file(GLOB XMP_MIGRATION_FILES CONFIGURE_DEPENDS
+    "${XMP_MIGRATIONS_DIR}/*.sql")
+add_custom_command(
+    OUTPUT "${XMP_MIGRATIONS_HEADER}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DINPUT_DIR=${XMP_MIGRATIONS_DIR}"
+        "-DOUTPUT_FILE=${XMP_MIGRATIONS_HEADER}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_migrations.cmake"
+    DEPENDS ${XMP_MIGRATION_FILES}
+        "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_migrations.cmake"
+    COMMENT "Generating embedded SQLite migrations"
+    VERBATIM)
+
+add_library(xmpp_persistence STATIC
+    src/xmp_version.c
+    src/xmp_api.c
+    src/xmp_util.c
+    src/xmp_values.c
+    src/xmp_platform.c
+    src/sqlite/xmp_sqlite.c
+    ${XMP_MIGRATIONS_HEADER})
 target_include_directories(xmpp_persistence PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
+target_include_directories(xmpp_persistence PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${XMP_GENERATED_DIR})
+target_link_libraries(xmpp_persistence PRIVATE xmp_sqlite3)
+if(NOT WIN32)
+    target_link_libraries(xmpp_persistence PRIVATE Threads::Threads)
+endif()
 
 if(XMP_BUILD_TESTS)
     enable_testing()
@@ -36,4 +85,17 @@ if(XMP_BUILD_TESTS)
     add_executable(test_scaffold tests/test_scaffold.c)
     target_link_libraries(test_scaffold PRIVATE xmpp_persistence)
     add_test(NAME xmp_scaffold COMMAND test_scaffold)
+
+    add_executable(test_sqlite_open tests/test_sqlite_open.c
+        tests/test_support.c)
+    target_link_libraries(test_sqlite_open PRIVATE
+        xmpp_persistence xmp_sqlite3)
+    target_include_directories(test_sqlite_open PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(test_sqlite_open PRIVATE
+        XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+    if(NOT WIN32)
+        target_link_libraries(test_sqlite_open PRIVATE Threads::Threads)
+    endif()
+    add_test(NAME xmp_sqlite_open COMMAND test_sqlite_open)
 endif()
