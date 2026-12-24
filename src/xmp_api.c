@@ -130,6 +130,28 @@ xmp_status xmp_append(xmp_txn *tx, const char *archive, const char *uid,
     return status;
 }
 
+xmp_status xmp_page(xmp_txn *tx, const char *archive,
+                    const xmp_archive_query *q, xmp_archive_page *out,
+                    xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->page) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->page(tx, archive, q, out, err);
+    if (status != XMP_OK) {
+        memset(out, 0, sizeof(*out));
+    }
+    return status;
+}
+
 xmp_status xmp_bounds(xmp_txn *tx, const char *archive,
                       xmp_archive_bounds *out, bool *has_bounds,
                       xmp_error *err)

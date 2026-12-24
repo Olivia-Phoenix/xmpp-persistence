@@ -27,9 +27,12 @@ typedef struct {
     sqlite3_stmt *stmt_ts_max;
     sqlite3_stmt *stmt_insert_message;
     sqlite3_stmt *stmt_uid_lookup;
+    sqlite3_stmt *stmt_select_seq;
     sqlite3_stmt *stmt_exists;
     sqlite3_stmt *stmt_bounds_first;
     sqlite3_stmt *stmt_bounds_last;
+    sqlite3_stmt *stmt_page_asc;
+    sqlite3_stmt *stmt_page_desc;
 } xmp_sqlite_impl;
 
 typedef struct {
@@ -57,6 +60,9 @@ xmp_status xmp_sqlite_new_uid(xmp_persistence *p, char out[XMP_UID_BUF],
 xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
                              const xmp_new_message *entry,
                              xmp_append_result *out, xmp_error *err);
+xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
+                           const xmp_archive_query *q, xmp_archive_page *out,
+                           xmp_error *err);
 xmp_status xmp_sqlite_bounds(xmp_txn *tx, const char *archive,
                              xmp_archive_bounds *out, bool *has_bounds,
                              xmp_error *err);
