@@ -120,6 +120,21 @@ if(XMP_BUILD_TESTS)
     endif()
     add_test(NAME xmp_contract_sqlite COMMAND test_contract_sqlite)
 
+    add_executable(test_alt_contract tests/test_alt_contract.c
+        tests/contract_archive.c tests/contract_room.c
+        tests/contract_admin.c tests/test_support.c)
+    target_link_libraries(test_alt_contract PRIVATE
+        xmpp_persistence xmp_sqlite3)
+    target_include_directories(test_alt_contract PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_alt_contract PRIVATE
+        XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+    if(NOT WIN32)
+        target_link_libraries(test_alt_contract PRIVATE Threads::Threads)
+    endif()
+    add_test(NAME xmp_alt_contract COMMAND test_alt_contract)
+
     add_executable(xmp_crash_writer tests/helpers/crash_writer.c
         tests/test_support.c)
     target_link_libraries(xmp_crash_writer PRIVATE xmpp_persistence)

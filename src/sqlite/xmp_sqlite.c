@@ -13,6 +13,7 @@
 #include "xmp_migrations_generated.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -141,6 +142,101 @@ void xmp_stmt_reset(sqlite3_stmt *stmt)
     (void)sqlite3_clear_bindings(stmt);
 }
 
+void xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
+                           const xmp_order_key *key,
+                           xmp_sqlite_order_kind kind)
+{
+    if (!st || !key) {
+        return;
+    }
+    if (kind == XMP_SQLITE_ORDER_TEXT) {
+        (void)xmp_bind_text(st, idx, key->text);
+    } else {
+        (void)sqlite3_bind_int64(st, idx, key->integer);
+    }
+}
+
+void xmp_sqlite_bind_order_or_null(sqlite3_stmt *st, int idx, bool has,
+                                   const xmp_order_key *key,
+                                   xmp_sqlite_order_kind kind)
+{
+    if (!st) {
+        return;
+    }
+    if (!has || !key) {
+        (void)sqlite3_bind_null(st, idx);
+        return;
+    }
+    xmp_sqlite_bind_order(st, idx, key, kind);
+}
+
+void xmp_sqlite_column_order(sqlite3_stmt *st, int col,
+                             xmp_sqlite_order_kind kind, xmp_order_key *out)
+{
+    if (!out) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!st) {
+        return;
+    }
+    if (kind == XMP_SQLITE_ORDER_TEXT) {
+        const unsigned char *text = sqlite3_column_text(st, col);
+        int bytes = sqlite3_column_bytes(st, col);
+        if (text && bytes > 0) {
+            size_t len = (size_t)bytes;
+            if (len > sizeof(out->text) - 1) {
+                len = sizeof(out->text) - 1;
+            }
+            memcpy(out->text, text, len);
+            out->text[len] = '\0';
+        }
+    } else {
+        out->integer = sqlite3_column_int64(st, col);
+    }
+}
+
+xmp_status xmp_sqlite_alloc_order(xmp_sqlite_impl *impl, xmp_order_key *out,
+                                  xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!impl || !out || !impl->write_db) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (impl->order_kind == XMP_SQLITE_ORDER_INT) {
+        return XMP_OK;
+    }
+    if (impl->order_kind != XMP_SQLITE_ORDER_TEXT) {
+        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+    }
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(
+        impl->write_db, "SELECT next_seq FROM order_clock WHERE id = 1;",
+        -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return xmp_sqlite_map_rc(err, rc);
+    }
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        return xmp_sqlite_map_rc(err, rc == SQLITE_DONE ? SQLITE_ERROR : rc);
+    }
+    int64_t next_seq = sqlite3_column_int64(stmt, 0);
+    sqlite3_finalize(stmt);
+    int written = snprintf(out->text, sizeof(out->text), "%020lld",
+                           (long long)next_seq);
+    if (written < 0 || (size_t)written >= sizeof(out->text)) {
+        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+    }
+    return xmp_sqlite_exec(
+        impl->write_db,
+        "UPDATE order_clock SET next_seq = next_seq + 1 WHERE id = 1;", err);
+}
+
 static void sqlite_release_lock(xmp_sqlite_impl *impl)
 {
     if (!impl) {
@@ -252,7 +348,11 @@ static const xmp_sqlite_migration *sqlite_find_migration(const char *name)
 static xmp_status sqlite_run_initial_migration(xmp_sqlite_impl *impl,
                                                xmp_error *err)
 {
-    const xmp_sqlite_migration *migration = sqlite_find_migration("0001_init");
+    const char *name =
+        impl && impl->order_kind == XMP_SQLITE_ORDER_TEXT
+            ? "0001_init_text_order"
+            : "0001_init";
+    const xmp_sqlite_migration *migration = sqlite_find_migration(name);
     if (!migration) {
         return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
     }
@@ -466,13 +566,15 @@ static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
     .room_graft = xmp_sqlite_room_graft,
 };
 
-xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,
-                           xmp_error *err)
+xmp_status xmp_sqlite_open_variant(const char *path,
+                                   xmp_sqlite_order_kind order_kind,
+                                   xmp_persistence **out, xmp_error *err)
 {
     if (out) {
         *out = NULL;
     }
-    if (!out) {
+    if (!out || (order_kind != XMP_SQLITE_ORDER_INT &&
+                 order_kind != XMP_SQLITE_ORDER_TEXT)) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
@@ -494,7 +596,7 @@ xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,
 #else
     impl->lock_fd = -1;
 #endif
-    impl->order_kind = XMP_SQLITE_ORDER_INTEGER;
+    impl->order_kind = order_kind;
 
     xmp_status status = XMP_UNAVAILABLE;
     char *lock_path = NULL;
@@ -603,4 +705,10 @@ fail:
     free(p);
     *out = NULL;
     return status;
+}
+
+xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,
+                           xmp_error *err)
+{
+    return xmp_sqlite_open_variant(path, XMP_SQLITE_ORDER_INT, out, err);
 }
