@@ -229,9 +229,12 @@ Opening a path with `xmp_sqlite_open`:
   existing room with no fields returns an empty list.
 - **UID format:** canonical lower-case UUIDv4 text, 36 characters
   (`8-4-4-4-12`, version nibble `4`, variant `8..b`), stored in
-  `char[XMP_UID_BUF]` (37 bytes). `xmp_new_uid` generates them; malformed input
-  is `XMP_INVALID_ARGUMENT`, while a well-formed id not present in the archive
-  is `XMP_NOT_FOUND`.
+  `char[XMP_UID_BUF]` (37 bytes). `xmp_new_uid` generates them. Malformed ids
+  return `XMP_INVALID_ARGUMENT`. A well-formed id absent from the archive
+  returns `XMP_NOT_FOUND` only when used as a `xmp_page` cursor (`rsm_after`,
+  `rsm_before`) or filter id (`filter_ids`, `filter_after_id`,
+  `filter_before_id`); `xmp_exists` and `xmp_redact` return `XMP_OK` with
+  `false`, and `xmp_append` inserts it.
 - **Archive id format:** a user archive id is the account's canonical bare JID;
   a room archive id is `<room bare JID>#<decimal generation>`. Archive ids are
   opaque to callers and are never parsed back; the generation never appears on
