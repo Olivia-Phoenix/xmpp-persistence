@@ -23,6 +23,7 @@
 #else
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -448,6 +449,15 @@ static xmp_status sqlite_canonical_lock_path(const char *path, char **out,
             return status;
         }
     } else {
+        HANDLE reparse = CreateFileW(
+            wide_path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            NULL, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (reparse != INVALID_HANDLE_VALUE) {
+            CloseHandle(reparse);
+            free(wide_path);
+            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
+        }
         wchar_t *full = NULL;
         status = sqlite_full_path_wide(wide_path, &full, err);
         free(wide_path);
@@ -544,6 +554,10 @@ static xmp_status sqlite_canonical_lock_path(const char *path, char **out,
         free(canonical);
         *out = lock;
         return XMP_OK;
+    }
+    struct stat st;
+    if (lstat(path, &st) == 0) {
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     const char *slash = strrchr(path, '/');
     const char *base = slash ? slash + 1 : path;

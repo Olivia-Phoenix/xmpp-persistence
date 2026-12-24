@@ -528,6 +528,36 @@ static int test_open_rejects_symlink_alias(void)
     xmp_test_db_cleanup(&db);
     return 0;
 }
+
+static int test_open_rejects_dangling_symlink_alias(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    char alias_path[XMP_TEST_PATH_MAX + 64];
+    char alias_lock[XMP_TEST_PATH_MAX + 80];
+
+    XMP_CHECK(xmp_test_db_path(&db, "open-dangling-symlink") == 0);
+    const char *base = strrchr(db.path, '/');
+    base = base ? base + 1 : db.path;
+    int n = snprintf(alias_path, sizeof(alias_path), "%s.alias.sqlite3",
+                     db.path);
+    XMP_CHECK(n > 0 && (size_t)n < sizeof(alias_path));
+    n = snprintf(alias_lock, sizeof(alias_lock), "%s.lock", alias_path);
+    XMP_CHECK(n > 0 && (size_t)n < sizeof(alias_lock));
+    (void)remove(alias_path);
+    (void)remove(alias_lock);
+    XMP_CHECK(symlink(base, alias_path) == 0);
+
+    XMP_CHECK(xmp_sqlite_open(alias_path, &p, &e) == XMP_UNAVAILABLE &&
+              p == NULL);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    xmp_close(p);
+    (void)remove(alias_path);
+    (void)remove(alias_lock);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
 #endif
 
 static int raw_exec_migration_file(sqlite3 *db, const char *name)
@@ -700,6 +730,7 @@ int main(void)
     failures += test_commit_failure_consumes_tx_and_unlocks() != 0;
 #ifndef _WIN32
     failures += test_open_rejects_symlink_alias() != 0;
+    failures += test_open_rejects_dangling_symlink_alias() != 0;
 #endif
     failures += test_free_helpers_zero_safe() != 0;
 
