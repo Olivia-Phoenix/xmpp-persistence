@@ -33,6 +33,10 @@ typedef struct {
     sqlite3_stmt *stmt_bounds_last;
     sqlite3_stmt *stmt_page_asc;
     sqlite3_stmt *stmt_page_desc;
+    sqlite3_stmt *stmt_redact;
+    sqlite3_stmt *stmt_trim_boundary;
+    sqlite3_stmt *stmt_trim_prefix;
+    sqlite3_stmt *stmt_delete_archive;
 } xmp_sqlite_impl;
 
 typedef struct {
@@ -68,5 +72,12 @@ xmp_status xmp_sqlite_bounds(xmp_txn *tx, const char *archive,
                              xmp_error *err);
 xmp_status xmp_sqlite_exists(xmp_txn *tx, const char *archive, const char *uid,
                              bool *exists, xmp_error *err);
+xmp_status xmp_sqlite_redact(xmp_txn *tx, const char *archive, const char *uid,
+                             bool *redacted, xmp_error *err);
+xmp_status xmp_sqlite_trim(xmp_txn *tx, const char *archive,
+                           int64_t keep_since, int64_t *deleted,
+                           xmp_error *err);
+xmp_status xmp_sqlite_purge_archive(xmp_txn *tx, const char *archive,
+                                    int64_t *deleted, xmp_error *err);
 
 #endif

@@ -414,6 +414,9 @@ static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
     .page = xmp_sqlite_page,
     .bounds = xmp_sqlite_bounds,
     .exists = xmp_sqlite_exists,
+    .redact = xmp_sqlite_redact,
+    .trim = xmp_sqlite_trim,
+    .purge_archive = xmp_sqlite_purge_archive,
 };
 
 xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,

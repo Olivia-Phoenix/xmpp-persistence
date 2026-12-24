@@ -35,6 +35,15 @@
     "  AND (?9 IS NULL OR seq < ?9)\n"
 #define SQL_PAGE_ASC SQL_PAGE_SELECT "ORDER BY seq ASC LIMIT ?10"
 #define SQL_PAGE_DESC SQL_PAGE_SELECT "ORDER BY seq DESC LIMIT ?10"
+#define SQL_REDACT                                                             \
+    "UPDATE messages SET stanza = NULL, body = NULL\n"                         \
+    "WHERE (archive = ?1 AND uid = ?2)\n"                                      \
+    "   OR (origin_archive = ?1 AND origin_uid = ?2)"
+#define SQL_TRIM_BOUNDARY                                                      \
+    "SELECT MIN(seq) FROM messages WHERE archive = ?1 AND ts >= ?2"
+#define SQL_TRIM_PREFIX                                                        \
+    "DELETE FROM messages WHERE archive = ?1 AND seq < ?2"
+#define SQL_DELETE_ARCHIVE "DELETE FROM messages WHERE archive = ?1"
 
 static xmp_status prepare_one(sqlite3 *db, const char *sql,
                               sqlite3_stmt **out, xmp_error *err)
@@ -100,6 +109,25 @@ xmp_status xmp_sqlite_prepare_archive(xmp_sqlite_impl *impl, xmp_error *err)
     if (status != XMP_OK) {
         goto fail;
     }
+    status = prepare_one(impl->write_db, SQL_REDACT, &impl->stmt_redact, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
+    status = prepare_one(impl->write_db, SQL_TRIM_BOUNDARY,
+                         &impl->stmt_trim_boundary, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
+    status = prepare_one(impl->write_db, SQL_TRIM_PREFIX,
+                         &impl->stmt_trim_prefix, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
+    status = prepare_one(impl->write_db, SQL_DELETE_ARCHIVE,
+                         &impl->stmt_delete_archive, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
     return XMP_OK;
 fail:
     xmp_sqlite_finalize_archive(impl);
@@ -129,6 +157,14 @@ void xmp_sqlite_finalize_archive(xmp_sqlite_impl *impl)
     impl->stmt_page_asc = NULL;
     sqlite3_finalize(impl->stmt_page_desc);
     impl->stmt_page_desc = NULL;
+    sqlite3_finalize(impl->stmt_redact);
+    impl->stmt_redact = NULL;
+    sqlite3_finalize(impl->stmt_trim_boundary);
+    impl->stmt_trim_boundary = NULL;
+    sqlite3_finalize(impl->stmt_trim_prefix);
+    impl->stmt_trim_prefix = NULL;
+    sqlite3_finalize(impl->stmt_delete_archive);
+    impl->stmt_delete_archive = NULL;
 }
 
 static xmp_status bind_rc(sqlite3_stmt *stmt, int rc, xmp_error *err)
@@ -393,6 +429,182 @@ xmp_status xmp_sqlite_exists(xmp_txn *tx, const char *archive, const char *uid,
         *exists = false;
     }
     return status;
+}
+
+xmp_status xmp_sqlite_redact(xmp_txn *tx, const char *archive, const char *uid,
+                             bool *redacted, xmp_error *err)
+{
+    if (redacted) {
+        *redacted = false;
+    }
+    xmp_sqlite_txn *state = NULL;
+    xmp_status status = xmp_sqlite_require_write(tx, &state, err);
+    if (status != XMP_OK) {
+        return status;
+    }
+    if (!redacted || !archive || archive[0] == '\0' ||
+        !xmp_uid_valid(uid)) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    if (!impl || state->db != impl->write_db || !impl->stmt_redact ||
+        !impl->stmt_exists) {
+        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+    }
+
+    sqlite3_stmt *stmt = impl->stmt_redact;
+    xmp_stmt_reset(stmt);
+    status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    if (status == XMP_OK) {
+        status = bind_rc(stmt, xmp_bind_text(stmt, 2, uid), err);
+    }
+    if (status != XMP_OK) {
+        return status;
+    }
+    int rc = sqlite3_step(stmt);
+    if (rc != SQLITE_DONE) {
+        xmp_stmt_reset(stmt);
+        return xmp_sqlite_map_rc(err, rc);
+    }
+    xmp_stmt_reset(stmt);
+
+    stmt = impl->stmt_exists;
+    xmp_stmt_reset(stmt);
+    status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    if (status == XMP_OK) {
+        status = bind_rc(stmt, xmp_bind_text(stmt, 2, uid), err);
+    }
+    if (status != XMP_OK) {
+        return status;
+    }
+    rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) {
+        *redacted = true;
+        status = XMP_OK;
+    } else if (rc == SQLITE_DONE) {
+        *redacted = false;
+        status = XMP_OK;
+    } else {
+        status = xmp_sqlite_map_rc(err, rc);
+    }
+    xmp_stmt_reset(stmt);
+    if (status != XMP_OK) {
+        *redacted = false;
+    }
+    return status;
+}
+
+static xmp_status run_delete_archive(xmp_sqlite_txn *state,
+                                     xmp_sqlite_impl *impl,
+                                     const char *archive, int64_t *deleted,
+                                     xmp_error *err)
+{
+    sqlite3_stmt *stmt = impl->stmt_delete_archive;
+    if (!stmt) {
+        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+    }
+    xmp_stmt_reset(stmt);
+    xmp_status status =
+        bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    if (status != XMP_OK) {
+        return status;
+    }
+    int rc = sqlite3_step(stmt);
+    if (rc != SQLITE_DONE) {
+        xmp_stmt_reset(stmt);
+        return xmp_sqlite_map_rc(err, rc);
+    }
+    xmp_stmt_reset(stmt);
+    *deleted = (int64_t)sqlite3_changes(state->db);
+    return XMP_OK;
+}
+
+xmp_status xmp_sqlite_trim(xmp_txn *tx, const char *archive,
+                           int64_t keep_since, int64_t *deleted,
+                           xmp_error *err)
+{
+    if (deleted) {
+        *deleted = 0;
+    }
+    xmp_sqlite_txn *state = NULL;
+    xmp_status status = xmp_sqlite_require_write(tx, &state, err);
+    if (status != XMP_OK) {
+        return status;
+    }
+    if (!deleted || !archive || archive[0] == '\0') {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    if (!impl || state->db != impl->write_db ||
+        !impl->stmt_trim_boundary || !impl->stmt_trim_prefix ||
+        !impl->stmt_delete_archive) {
+        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+    }
+
+    sqlite3_stmt *stmt = impl->stmt_trim_boundary;
+    xmp_stmt_reset(stmt);
+    status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    if (status == XMP_OK) {
+        status = bind_rc(stmt, sqlite3_bind_int64(stmt, 2, keep_since), err);
+    }
+    if (status != XMP_OK) {
+        return status;
+    }
+    int rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        xmp_stmt_reset(stmt);
+        return xmp_sqlite_map_rc(err, rc == SQLITE_DONE ? SQLITE_ERROR : rc);
+    }
+    bool has_boundary = sqlite3_column_type(stmt, 0) != SQLITE_NULL;
+    int64_t boundary = has_boundary ? sqlite3_column_int64(stmt, 0) : 0;
+    xmp_stmt_reset(stmt);
+
+    if (!has_boundary) {
+        return run_delete_archive(state, impl, archive, deleted, err);
+    }
+
+    stmt = impl->stmt_trim_prefix;
+    xmp_stmt_reset(stmt);
+    status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    if (status == XMP_OK) {
+        status = bind_rc(stmt, sqlite3_bind_int64(stmt, 2, boundary), err);
+    }
+    if (status != XMP_OK) {
+        return status;
+    }
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_DONE) {
+        xmp_stmt_reset(stmt);
+        return xmp_sqlite_map_rc(err, rc);
+    }
+    xmp_stmt_reset(stmt);
+    *deleted = (int64_t)sqlite3_changes(state->db);
+    return XMP_OK;
+}
+
+xmp_status xmp_sqlite_purge_archive(xmp_txn *tx, const char *archive,
+                                    int64_t *deleted, xmp_error *err)
+{
+    if (deleted) {
+        *deleted = 0;
+    }
+    xmp_sqlite_txn *state = NULL;
+    xmp_status status = xmp_sqlite_require_write(tx, &state, err);
+    if (status != XMP_OK) {
+        return status;
+    }
+    if (!deleted || !archive || archive[0] == '\0') {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    if (!impl || state->db != impl->write_db ||
+        !impl->stmt_delete_archive) {
+        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+    }
+    return run_delete_archive(state, impl, archive, deleted, err);
 }
 
 static xmp_status read_bound(xmp_sqlite_txn *state, sqlite3_stmt *write_stmt,
