@@ -592,3 +592,68 @@ xmp_status xmp_room_list_roles(xmp_txn *tx, const char *jid,
     }
     return status;
 }
+
+xmp_status xmp_orphan_list_op(xmp_txn *tx, xmp_orphan_list *out,
+                              xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->orphan_list) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->orphan_list(tx, out, err);
+    if (status != XMP_OK) {
+        xmp_orphan_list_free(out);
+    }
+    return status;
+}
+
+xmp_status xmp_orphan_delete(xmp_txn *tx, const char *room,
+                             int64_t generation, int64_t *deleted,
+                             xmp_error *err)
+{
+    if (deleted) {
+        *deleted = 0;
+    }
+    if (!tx || !deleted) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->orphan_delete) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status =
+        tx->ops->orphan_delete(tx, room, generation, deleted, err);
+    if (status != XMP_OK) {
+        *deleted = 0;
+    }
+    return status;
+}
+
+xmp_status xmp_room_graft(xmp_txn *tx, const char *room, int64_t generation,
+                          xmp_graft_result *out, xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_graft) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->room_graft(tx, room, generation, out, err);
+    if (status != XMP_OK) {
+        xmp_graft_result_free(out);
+    }
+    return status;
+}

@@ -5,5 +5,6 @@
 
 int xmp_contract_archive(const xmp_test_backend *backend);
 int xmp_contract_room(const xmp_test_backend *backend);
+int xmp_contract_admin(const xmp_test_backend *backend);
 
 #endif

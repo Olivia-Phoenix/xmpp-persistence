@@ -285,6 +285,7 @@ static void sqlite_close(xmp_persistence *p)
     if (impl) {
         xmp_sqlite_finalize_archive(impl);
         xmp_sqlite_finalize_room(impl);
+        xmp_sqlite_finalize_admin(impl);
         if (impl->write_db) {
             sqlite3_close(impl->write_db);
             impl->write_db = NULL;
@@ -460,6 +461,9 @@ static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
     .room_role = xmp_sqlite_room_role,
     .room_set_role = xmp_sqlite_room_set_role,
     .room_list_roles = xmp_sqlite_room_list_roles,
+    .orphan_list = xmp_sqlite_orphan_list,
+    .orphan_delete = xmp_sqlite_orphan_delete,
+    .room_graft = xmp_sqlite_room_graft,
 };
 
 xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,
@@ -567,6 +571,10 @@ xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,
     if (status != XMP_OK) {
         goto fail;
     }
+    status = xmp_sqlite_prepare_admin(impl, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
 
     xmp_mutex_init(&impl->mutex);
     mutex_ready = true;
@@ -584,6 +592,7 @@ fail:
     }
     xmp_sqlite_finalize_archive(impl);
     xmp_sqlite_finalize_room(impl);
+    xmp_sqlite_finalize_admin(impl);
     if (impl->write_db) {
         sqlite3_close(impl->write_db);
         impl->write_db = NULL;

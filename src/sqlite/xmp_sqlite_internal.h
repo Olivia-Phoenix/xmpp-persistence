@@ -64,6 +64,13 @@ typedef struct {
     sqlite3_stmt *stmt_role_delete;
     sqlite3_stmt *stmt_role_upsert;
     sqlite3_stmt *stmt_role_list;
+
+    sqlite3_stmt *stmt_admin_orphan_list;
+    sqlite3_stmt *stmt_admin_ledger_select;
+    sqlite3_stmt *stmt_admin_live_select;
+    sqlite3_stmt *stmt_admin_orphan_delete;
+    sqlite3_stmt *stmt_admin_graft_move;
+    sqlite3_stmt *stmt_admin_graft_mirrors;
 } xmp_sqlite_impl;
 
 typedef struct {
@@ -92,6 +99,9 @@ void xmp_sqlite_sp_rollback(sqlite3 *db);
 
 xmp_status xmp_sqlite_prepare_room(xmp_sqlite_impl *impl, xmp_error *err);
 void xmp_sqlite_finalize_room(xmp_sqlite_impl *impl);
+
+xmp_status xmp_sqlite_prepare_admin(xmp_sqlite_impl *impl, xmp_error *err);
+void xmp_sqlite_finalize_admin(xmp_sqlite_impl *impl);
 
 xmp_status xmp_sqlite_room_load(xmp_sqlite_impl *impl, xmp_sqlite_txn *tx,
                                 const char *jid, xmp_room *out, bool *found,
@@ -167,5 +177,14 @@ xmp_status xmp_sqlite_room_set_role(xmp_txn *tx, const char *jid,
                                     xmp_error *err);
 xmp_status xmp_sqlite_room_list_roles(xmp_txn *tx, const char *jid,
                                       xmp_role_list *out, xmp_error *err);
+
+xmp_status xmp_sqlite_orphan_list(xmp_txn *tx, xmp_orphan_list *out,
+                                  xmp_error *err);
+xmp_status xmp_sqlite_orphan_delete(xmp_txn *tx, const char *room,
+                                    int64_t generation, int64_t *deleted,
+                                    xmp_error *err);
+xmp_status xmp_sqlite_room_graft(xmp_txn *tx, const char *room,
+                                 int64_t generation, xmp_graft_result *out,
+                                 xmp_error *err);
 
 #endif

@@ -6,5 +6,9 @@ int main(void)
     xmp_test_backend backend = { "sqlite", xmp_sqlite_open };
     int archive_failures = xmp_contract_archive(&backend);
     int room_failures = xmp_contract_room(&backend);
-    return (archive_failures == 0 && room_failures == 0) ? 0 : 1;
+    int admin_failures = xmp_contract_admin(&backend);
+    return (archive_failures == 0 && room_failures == 0 &&
+            admin_failures == 0)
+               ? 0
+               : 1;
 }
