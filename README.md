@@ -189,10 +189,11 @@ Opening a path with `xmp_sqlite_open`:
   `PRAGMA integrity_check` at open and refuse a database that does not report
   `ok`.
 - **Transactions:** one serialized write connection (`BEGIN IMMEDIATE`, guarded
-  by a mutex) and a per-read-transaction read-only connection with one snapshot
-  (`BEGIN DEFERRED`, `query_only=ON`); the read snapshot is taken on the first
-  read statement, not necessarily at `xmp_read_begin`. Write operations called
-  inside a read transaction return `XMP_INVALID_ARGUMENT` and mutate nothing.
+  by a mutex) and read-only connections reused from a per-handle pool (up to
+  eight idle), each read transaction using one snapshot (`BEGIN DEFERRED`,
+  `query_only=ON`); the read snapshot is taken on the first read statement, not
+  necessarily at `xmp_read_begin`. Write operations called inside a read
+  transaction return `XMP_INVALID_ARGUMENT` and mutate nothing.
 - **Files:** WAL mode creates `<path>-wal` and `<path>-shm` beside the database
   file; keep them together with `<path>.lock` managed by the library.
 

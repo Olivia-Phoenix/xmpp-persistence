@@ -21,6 +21,8 @@ typedef struct {
     char text[21];
 } xmp_order_key;
 
+#define XMP_SQLITE_READ_POOL_MAX 8
+
 typedef struct {
     char *path;
 #ifdef _WIN32
@@ -31,7 +33,11 @@ typedef struct {
     sqlite3 *write_db;
     xmp_mutex mutex;
     xmp_mutex ref_mutex;
+    xmp_mutex read_pool_mutex;
     size_t refs;
+    sqlite3 *read_pool[XMP_SQLITE_READ_POOL_MAX];
+    size_t read_pool_count;
+    size_t read_connections_opened;
     xmp_sqlite_order_kind order_kind;
     sqlite3_stmt *stmt_ts_max;
     sqlite3_stmt *stmt_insert_message;

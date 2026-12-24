@@ -560,6 +560,95 @@ static int test_open_rejects_dangling_symlink_alias(void)
 }
 #endif
 
+static int test_read_connection_pool_reuses_connection(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    char uid1[XMP_UID_BUF], uid2[XMP_UID_BUF];
+    xmp_test_uid(uid1, 920);
+    xmp_test_uid(uid2, 921);
+
+    XMP_CHECK(xmp_test_db_path(&db, "read-pool-reuse") == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)p->impl;
+    XMP_CHECK(impl->read_pool_count == 0 &&
+              impl->read_connections_opened == 0);
+
+    xmp_txn *tx = xmp_test_write(p);
+    xmp_new_message m1 = xmp_test_msg("bob@x", 100, "<message>1</message>", "1");
+    xmp_append_result r;
+    XMP_CHECK(xmp_append(tx, "alice@x", uid1, &m1, &r, &e) == XMP_OK);
+    xmp_test_commit(tx);
+
+    xmp_txn *rtx = xmp_test_read(p);
+    XMP_CHECK(impl->read_connections_opened == 1 &&
+              impl->read_pool_count == 0);
+    bool exists = false;
+    XMP_CHECK(xmp_exists(rtx, "alice@x", uid1, &exists, &e) == XMP_OK &&
+              exists);
+    xmp_test_commit(rtx);
+    XMP_CHECK(impl->read_connections_opened == 1 &&
+              impl->read_pool_count == 1);
+
+    rtx = xmp_test_read(p);
+    XMP_CHECK(impl->read_connections_opened == 1 &&
+              impl->read_pool_count == 0);
+    exists = false;
+    XMP_CHECK(xmp_exists(rtx, "alice@x", uid1, &exists, &e) == XMP_OK &&
+              exists);
+    xmp_test_rollback(rtx);
+    XMP_CHECK(impl->read_pool_count == 1);
+
+    tx = xmp_test_write(p);
+    xmp_new_message m2 = xmp_test_msg("bob@x", 200, "<message>2</message>", "2");
+    XMP_CHECK(xmp_append(tx, "alice@x", uid2, &m2, &r, &e) == XMP_OK);
+    xmp_test_commit(tx);
+
+    rtx = xmp_test_read(p);
+    XMP_CHECK(impl->read_connections_opened == 1 &&
+              impl->read_pool_count == 0);
+    exists = false;
+    XMP_CHECK(xmp_exists(rtx, "alice@x", uid2, &exists, &e) == XMP_OK &&
+              exists);
+    xmp_test_commit(rtx);
+    XMP_CHECK(impl->read_pool_count == 1);
+
+    xmp_close(p);
+    p = NULL;
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    xmp_close(p);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
+static int test_read_connection_pool_caps_idle_connections(void)
+{
+    enum { POOL_TXNS = XMP_SQLITE_READ_POOL_MAX + 1 };
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_txn *txns[POOL_TXNS];
+
+    XMP_CHECK(xmp_test_db_path(&db, "read-pool-cap") == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)p->impl;
+
+    for (size_t i = 0; i < POOL_TXNS; i++) {
+        txns[i] = xmp_test_read(p);
+    }
+    XMP_CHECK(impl->read_connections_opened == POOL_TXNS &&
+              impl->read_pool_count == 0);
+    for (size_t i = 0; i < POOL_TXNS; i++) {
+        xmp_test_commit(txns[i]);
+    }
+    XMP_CHECK(impl->read_pool_count == XMP_SQLITE_READ_POOL_MAX);
+
+    xmp_close(p);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
 static int raw_exec_migration_file(sqlite3 *db, const char *name)
 {
     char path[XMP_TEST_PATH_MAX + 256];
@@ -728,6 +817,8 @@ int main(void)
     failures += test_close_with_open_read_txn() != 0;
     failures += test_close_with_open_write_txn() != 0;
     failures += test_commit_failure_consumes_tx_and_unlocks() != 0;
+    failures += test_read_connection_pool_reuses_connection() != 0;
+    failures += test_read_connection_pool_caps_idle_connections() != 0;
 #ifndef _WIN32
     failures += test_open_rejects_symlink_alias() != 0;
     failures += test_open_rejects_dangling_symlink_alias() != 0;
