@@ -12,6 +12,7 @@
 #include "xmp_sqlite_internal.h"
 #include "xmp_migrations_generated.h"
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -56,6 +57,61 @@ xmp_status xmp_sqlite_fail(xmp_sqlite_impl *impl, xmp_error *err,
     (void)impl;
     xmp_err_set(err, code);
     return code;
+}
+
+xmp_status xmp_sqlite_require_write(xmp_txn *tx, xmp_sqlite_txn **state,
+                                    xmp_error *err)
+{
+    if (state) {
+        *state = NULL;
+    }
+    if (!tx || !tx->impl || !tx->is_write) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    xmp_sqlite_txn *s = xmp_sqlite_tx(tx);
+    if (!s || !s->is_write || !s->db || !s->owner) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (state) {
+        *state = s;
+    }
+    return XMP_OK;
+}
+
+int xmp_bind_text(sqlite3_stmt *stmt, int idx, const char *s)
+{
+    if (!stmt) {
+        return SQLITE_MISUSE;
+    }
+    if (!s) {
+        return sqlite3_bind_null(stmt, idx);
+    }
+    return sqlite3_bind_text(stmt, idx, s, -1, SQLITE_TRANSIENT);
+}
+
+int xmp_bind_blob(sqlite3_stmt *stmt, int idx, const void *data, size_t len)
+{
+    if (!stmt) {
+        return SQLITE_MISUSE;
+    }
+    if (!data && len == 0) {
+        return sqlite3_bind_null(stmt, idx);
+    }
+    if (!data || len > (size_t)INT_MAX) {
+        return SQLITE_TOOBIG;
+    }
+    return sqlite3_bind_blob(stmt, idx, data, (int)len, SQLITE_TRANSIENT);
+}
+
+void xmp_stmt_reset(sqlite3_stmt *stmt)
+{
+    if (!stmt) {
+        return;
+    }
+    (void)sqlite3_reset(stmt);
+    (void)sqlite3_clear_bindings(stmt);
 }
 
 static void sqlite_release_lock(xmp_sqlite_impl *impl)
@@ -200,6 +256,7 @@ static void sqlite_close(xmp_persistence *p)
     }
     xmp_sqlite_impl *impl = (xmp_sqlite_impl *)p->impl;
     if (impl) {
+        xmp_sqlite_finalize_archive(impl);
         if (impl->write_db) {
             sqlite3_close(impl->write_db);
             impl->write_db = NULL;
@@ -352,6 +409,10 @@ static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
     .write_begin = sqlite_write_begin,
     .commit = sqlite_commit,
     .rollback = sqlite_rollback,
+    .new_uid = xmp_sqlite_new_uid,
+    .append = xmp_sqlite_append,
+    .bounds = xmp_sqlite_bounds,
+    .exists = xmp_sqlite_exists,
 };
 
 xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,
@@ -451,6 +512,10 @@ xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,
         goto fail;
     }
 #endif
+    status = xmp_sqlite_prepare_archive(impl, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
 
     xmp_mutex_init(&impl->mutex);
     mutex_ready = true;
@@ -466,6 +531,7 @@ fail:
     if (mutex_ready) {
         xmp_mutex_destroy(&impl->mutex);
     }
+    xmp_sqlite_finalize_archive(impl);
     if (impl->write_db) {
         sqlite3_close(impl->write_db);
         impl->write_db = NULL;

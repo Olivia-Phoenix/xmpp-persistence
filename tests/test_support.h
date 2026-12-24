@@ -2,6 +2,10 @@
 #define XMP_TEST_SUPPORT_H
 
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "xmpp_persistence.h"
 
 /* Check macros for assert-style tests without a framework.
  * XMP_CHECK returns 1 from the enclosing int-returning test function.
@@ -24,14 +28,17 @@
         }                                                                      \
     } while (0)
 
-#include <stdio.h>
-#include <stdlib.h>
-
 #define XMP_TEST_PATH_MAX 1024
 
 typedef struct {
     char path[XMP_TEST_PATH_MAX];
 } xmp_test_db;
+
+typedef struct {
+    const char *name;
+    xmp_status (*open)(const char *path, xmp_persistence **out,
+                       xmp_error *err);
+} xmp_test_backend;
 
 /* Fill db with a fresh path under XMP_TEST_TMP_DIR. Returns 0 on success. */
 int xmp_test_db_path(xmp_test_db *db, const char *label);
@@ -41,5 +48,20 @@ void xmp_test_db_cleanup(xmp_test_db *db);
 
 /* Run a shell command, returning a normalized exit status. */
 int xmp_test_system(const char *command);
+
+/* Open a fresh temp database through backend b. Returns XMP_OK on success. */
+int xmp_test_open(const xmp_test_backend *b, const char *label,
+                  xmp_test_db *db, xmp_persistence **out);
+/* Close p and remove the temp database named by db. Returns XMP_OK. */
+int xmp_test_close(xmp_persistence *p, const xmp_test_db *db);
+
+/* Deterministic canonical uid: 00000000-0000-4000-8000-%012u */
+void xmp_test_uid(char out[XMP_UID_BUF], unsigned n);
+xmp_new_message xmp_test_msg(const char *with_jid, int64_t ts,
+                             const char *stanza, const char *body);
+xmp_txn *xmp_test_write(xmp_persistence *p); /* aborts on begin failure */
+xmp_txn *xmp_test_read(xmp_persistence *p);
+void xmp_test_commit(xmp_txn *tx); /* aborts on failure */
+void xmp_test_rollback(xmp_txn *tx);
 
 #endif

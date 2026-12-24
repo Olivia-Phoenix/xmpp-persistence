@@ -1,0 +1,8 @@
+#ifndef XMP_TEST_CONTRACT_H
+#define XMP_TEST_CONTRACT_H
+
+#include "test_support.h"
+
+int xmp_contract_archive(const xmp_test_backend *backend);
+
+#endif

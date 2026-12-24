@@ -102,3 +102,101 @@ int xmp_test_system(const char *command)
     return -1;
 #endif
 }
+
+int xmp_test_open(const xmp_test_backend *b, const char *label,
+                  xmp_test_db *db, xmp_persistence **out)
+{
+    if (out) {
+        *out = NULL;
+    }
+    if (!b || !b->open || !db || !out) {
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (xmp_test_db_path(db, label) != 0) {
+        return XMP_UNAVAILABLE;
+    }
+    xmp_error err;
+    xmp_error_clear(&err);
+    xmp_status status = b->open(db->path, out, &err);
+    if (status != XMP_OK) {
+        *out = NULL;
+        xmp_test_db_cleanup(db);
+        return (int)status;
+    }
+    return XMP_OK;
+}
+
+int xmp_test_close(xmp_persistence *p, const xmp_test_db *db)
+{
+    xmp_close(p);
+    if (db) {
+        xmp_test_db copy = *db;
+        xmp_test_db_cleanup(&copy);
+    }
+    return XMP_OK;
+}
+
+void xmp_test_uid(char out[XMP_UID_BUF], unsigned n)
+{
+    snprintf(out, XMP_UID_BUF, "00000000-0000-4000-8000-%012u", n);
+}
+
+xmp_new_message xmp_test_msg(const char *with_jid, int64_t ts,
+                             const char *stanza, const char *body)
+{
+    xmp_new_message m;
+    memset(&m, 0, sizeof(m));
+    m.kind = XMP_KIND_CHAT;
+    m.with_jid = with_jid;
+    m.ts = ts;
+    m.stanza.data = (const uint8_t *)stanza;
+    m.stanza.len = stanza ? strlen(stanza) : 0;
+    m.body = body;
+    m.mirror_of = NULL;
+    return m;
+}
+
+xmp_txn *xmp_test_write(xmp_persistence *p)
+{
+    xmp_txn *tx = NULL;
+    xmp_error err;
+    xmp_error_clear(&err);
+    xmp_status status = xmp_write_begin(p, &tx, &err);
+    if (status != XMP_OK || !tx) {
+        fprintf(stderr, "xmp_test_write: write_begin failed (%d)\n",
+                (int)status);
+        abort();
+    }
+    return tx;
+}
+
+xmp_txn *xmp_test_read(xmp_persistence *p)
+{
+    xmp_txn *tx = NULL;
+    xmp_error err;
+    xmp_error_clear(&err);
+    xmp_status status = xmp_read_begin(p, &tx, &err);
+    if (status != XMP_OK || !tx) {
+        fprintf(stderr, "xmp_test_read: read_begin failed (%d)\n",
+                (int)status);
+        abort();
+    }
+    return tx;
+}
+
+void xmp_test_commit(xmp_txn *tx)
+{
+    xmp_error err;
+    xmp_error_clear(&err);
+    xmp_status status = xmp_commit(tx, &err);
+    if (status != XMP_OK) {
+        fprintf(stderr, "xmp_test_commit: commit failed (%d)\n",
+                (int)status);
+        abort();
+    }
+}
+
+void xmp_test_rollback(xmp_txn *tx)
+{
+    xmp_rollback(tx);
+}
