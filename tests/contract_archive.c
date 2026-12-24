@@ -1347,6 +1347,26 @@ static int test_page_works_in_read_txn_and_write_txn(
     XMP_CHECK(page_has(&pg, 0, a1, 100, "bob@x"));
     XMP_CHECK(page_has(&pg, 1, a2, 200, "bob@x"));
     xmp_archive_page_free(&pg);
+
+    q.with_jid = "nobody@x";
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 0 && pg.complete);
+    xmp_archive_page_free(&pg);
+
+    q.with_jid = NULL;
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 2 && pg.complete);
+    XMP_CHECK(page_has(&pg, 0, a1, 100, "bob@x"));
+    XMP_CHECK(page_has(&pg, 1, a2, 200, "bob@x"));
+    xmp_archive_page_free(&pg);
+
+    q.rsm_last_page = true;
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 2 && pg.complete);
+    XMP_CHECK(page_has(&pg, 0, a1, 100, "bob@x"));
+    XMP_CHECK(page_has(&pg, 1, a2, 200, "bob@x"));
+    xmp_archive_page_free(&pg);
+    q.rsm_last_page = false;
     xmp_test_commit(tx);
 
     tx = xmp_test_read(p);

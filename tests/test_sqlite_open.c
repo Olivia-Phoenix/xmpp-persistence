@@ -243,6 +243,8 @@ static int test_open_creates_schema_v1(void)
     xmp_error e;
     XMP_CHECK(xmp_test_db_path(&db, "open-schema") == 0);
     XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK && p != NULL);
+    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)p->impl;
+    XMP_CHECK(impl->stmt_page_asc != NULL && impl->stmt_page_desc != NULL);
     xmp_close(p);
     XMP_CHECK(raw_open_and_check_schema(db.path) == 0);
     xmp_test_db_cleanup(&db);

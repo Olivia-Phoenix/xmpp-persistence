@@ -40,6 +40,8 @@ typedef struct {
     sqlite3_stmt *stmt_exists;
     sqlite3_stmt *stmt_bounds_first;
     sqlite3_stmt *stmt_bounds_last;
+    sqlite3_stmt *stmt_page_asc;
+    sqlite3_stmt *stmt_page_desc;
     sqlite3_stmt *stmt_redact;
     sqlite3_stmt *stmt_trim_boundary;
     sqlite3_stmt *stmt_trim_prefix;

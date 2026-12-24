@@ -27,6 +27,12 @@
     "SELECT uid, ts FROM messages WHERE archive = ?1 ORDER BY seq ASC LIMIT 1"
 #define SQL_BOUNDS_LAST                                                        \
     "SELECT uid, ts FROM messages WHERE archive = ?1 ORDER BY seq DESC LIMIT 1"
+#define SQL_PAGE_UNFILTERED_ASC                                                \
+    "SELECT uid, ts, with_jid, body, stanza FROM messages "                    \
+    "WHERE archive = ?1 ORDER BY seq ASC LIMIT ?2"
+#define SQL_PAGE_UNFILTERED_DESC                                               \
+    "SELECT uid, ts, with_jid, body, stanza FROM messages "                    \
+    "WHERE archive = ?1 ORDER BY seq DESC LIMIT ?2"
 #define SQL_REDACT                                                             \
     "UPDATE messages SET stanza = NULL, body = NULL\n"                         \
     "WHERE (archive = ?1 AND uid = ?2)\n"                                      \
@@ -94,6 +100,16 @@ xmp_status xmp_sqlite_prepare_archive(xmp_sqlite_impl *impl, xmp_error *err)
     if (status != XMP_OK) {
         goto fail;
     }
+    status = prepare_one(impl->write_db, SQL_PAGE_UNFILTERED_ASC,
+                         &impl->stmt_page_asc, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
+    status = prepare_one(impl->write_db, SQL_PAGE_UNFILTERED_DESC,
+                         &impl->stmt_page_desc, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
     status = prepare_one(impl->write_db, SQL_REDACT, &impl->stmt_redact, err);
     if (status != XMP_OK) {
         goto fail;
@@ -138,6 +154,10 @@ void xmp_sqlite_finalize_archive(xmp_sqlite_impl *impl)
     impl->stmt_bounds_first = NULL;
     sqlite3_finalize(impl->stmt_bounds_last);
     impl->stmt_bounds_last = NULL;
+    sqlite3_finalize(impl->stmt_page_asc);
+    impl->stmt_page_asc = NULL;
+    sqlite3_finalize(impl->stmt_page_desc);
+    impl->stmt_page_desc = NULL;
     sqlite3_finalize(impl->stmt_redact);
     impl->stmt_redact = NULL;
     sqlite3_finalize(impl->stmt_trim_boundary);
@@ -1000,73 +1020,100 @@ xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
 
     bool descending = has_sb || q->rsm_last_page;
     size_t lim = q->limit > XMP_MAX_PAGE ? XMP_MAX_PAGE : q->limit;
+    bool simple_page = id_count == 0 && !has_fa && !has_fb && !has_sa &&
+                       !has_sb && !q->with_jid && !q->has_start && !q->has_end &&
+                       q->include_groupchat != XMP_GC_EXCLUDE;
     sqlite3_stmt *stmt = NULL;
     char *dyn_sql = NULL;
-    status = build_page_sql(q, has_fa, has_fb, has_sa, has_sb, descending,
-                            id_count, &dyn_sql, err);
-    if (status != XMP_OK) {
-        goto cleanup;
-    }
-    int rc = sqlite3_prepare_v2(state->db, dyn_sql, -1, &stmt, NULL);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
-        stmt = NULL;
-        status = xmp_sqlite_map_rc(err, rc);
-        goto cleanup;
-    }
+    bool owned = false;
+    if (simple_page) {
+        const char *simple_sql = descending ? SQL_PAGE_UNFILTERED_DESC
+                                            : SQL_PAGE_UNFILTERED_ASC;
+        sqlite3_stmt *write_stmt =
+            state->is_write
+                ? (descending ? impl->stmt_page_desc : impl->stmt_page_asc)
+                : NULL;
+        status = acquire_stmt(state, write_stmt, simple_sql, &stmt, &owned,
+                              err);
+        if (status != XMP_OK) {
+            goto cleanup;
+        }
+        status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+        if (status == XMP_OK) {
+            status = bind_rc(
+                stmt, sqlite3_bind_int64(stmt, 2, (int64_t)(lim + 1)), err);
+        }
+        if (status != XMP_OK) {
+            goto cleanup;
+        }
+    } else {
+        status = build_page_sql(q, has_fa, has_fb, has_sa, has_sb, descending,
+                                id_count, &dyn_sql, err);
+        if (status != XMP_OK) {
+            goto cleanup;
+        }
+        int rc = sqlite3_prepare_v2(state->db, dyn_sql, -1, &stmt, NULL);
+        if (rc != SQLITE_OK) {
+            sqlite3_finalize(stmt);
+            stmt = NULL;
+            status = xmp_sqlite_map_rc(err, rc);
+            goto cleanup;
+        }
+        owned = true;
 
-    int bind_idx = 1;
-    status = bind_rc(stmt, xmp_bind_text(stmt, bind_idx++, archive), err);
-    if (status == XMP_OK && q->with_jid) {
-        status =
-            bind_rc(stmt, xmp_bind_text(stmt, bind_idx++, q->with_jid), err);
-    }
-    if (status == XMP_OK && q->has_start) {
-        status =
-            bind_rc(stmt, sqlite3_bind_int64(stmt, bind_idx++, q->start), err);
-    }
-    if (status == XMP_OK && q->has_end) {
-        status =
-            bind_rc(stmt, sqlite3_bind_int64(stmt, bind_idx++, q->end), err);
-    }
-    for (size_t i = 0; status == XMP_OK && i < id_count; i++) {
-        status = bind_rc(
-            stmt,
-            xmp_sqlite_bind_order(stmt, bind_idx++, &id_seqs[i],
-                                  impl->order_kind),
-            err);
-    }
-    if (status == XMP_OK && has_fa) {
-        status = bind_rc(
-            stmt,
-            xmp_sqlite_bind_order(stmt, bind_idx++, &fa, impl->order_kind),
-            err);
-    }
-    if (status == XMP_OK && has_fb) {
-        status = bind_rc(
-            stmt,
-            xmp_sqlite_bind_order(stmt, bind_idx++, &fb, impl->order_kind),
-            err);
-    }
-    if (status == XMP_OK && has_sa) {
-        status = bind_rc(
-            stmt,
-            xmp_sqlite_bind_order(stmt, bind_idx++, &sa, impl->order_kind),
-            err);
-    }
-    if (status == XMP_OK && has_sb) {
-        status = bind_rc(
-            stmt,
-            xmp_sqlite_bind_order(stmt, bind_idx++, &sb, impl->order_kind),
-            err);
-    }
-    if (status == XMP_OK) {
-        status = bind_rc(
-            stmt, sqlite3_bind_int64(stmt, bind_idx++, (int64_t)(lim + 1)),
-            err);
-    }
-    if (status != XMP_OK) {
-        goto cleanup;
+        int bind_idx = 1;
+        status = bind_rc(stmt, xmp_bind_text(stmt, bind_idx++, archive), err);
+        if (status == XMP_OK && q->with_jid) {
+            status = bind_rc(stmt,
+                             xmp_bind_text(stmt, bind_idx++, q->with_jid), err);
+        }
+        if (status == XMP_OK && q->has_start) {
+            status = bind_rc(
+                stmt, sqlite3_bind_int64(stmt, bind_idx++, q->start), err);
+        }
+        if (status == XMP_OK && q->has_end) {
+            status = bind_rc(
+                stmt, sqlite3_bind_int64(stmt, bind_idx++, q->end), err);
+        }
+        for (size_t i = 0; status == XMP_OK && i < id_count; i++) {
+            status = bind_rc(
+                stmt,
+                xmp_sqlite_bind_order(stmt, bind_idx++, &id_seqs[i],
+                                      impl->order_kind),
+                err);
+        }
+        if (status == XMP_OK && has_fa) {
+            status = bind_rc(
+                stmt,
+                xmp_sqlite_bind_order(stmt, bind_idx++, &fa, impl->order_kind),
+                err);
+        }
+        if (status == XMP_OK && has_fb) {
+            status = bind_rc(
+                stmt,
+                xmp_sqlite_bind_order(stmt, bind_idx++, &fb, impl->order_kind),
+                err);
+        }
+        if (status == XMP_OK && has_sa) {
+            status = bind_rc(
+                stmt,
+                xmp_sqlite_bind_order(stmt, bind_idx++, &sa, impl->order_kind),
+                err);
+        }
+        if (status == XMP_OK && has_sb) {
+            status = bind_rc(
+                stmt,
+                xmp_sqlite_bind_order(stmt, bind_idx++, &sb, impl->order_kind),
+                err);
+        }
+        if (status == XMP_OK) {
+            status = bind_rc(
+                stmt, sqlite3_bind_int64(stmt, bind_idx++, (int64_t)(lim + 1)),
+                err);
+        }
+        if (status != XMP_OK) {
+            goto cleanup;
+        }
     }
 
     bool has_more = false;
@@ -1149,7 +1196,7 @@ xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
 
 cleanup:
     if (stmt) {
-        sqlite3_finalize(stmt);
+        release_stmt(stmt, owned);
     }
     free(dyn_sql);
     free(id_seqs);
