@@ -1,0 +1,15 @@
+# Verifies the generated migrations header is ASCII-only and that the
+# non-ASCII UTF-8 bytes in 0001_init.sql are preserved as octal escapes.
+if(NOT DEFINED HEADER)
+    message(FATAL_ERROR "HEADER is required")
+endif()
+file(READ "${HEADER}" hex HEX)
+if(NOT hex MATCHES "^([0-7][0-9a-fA-F])*$")
+    message(FATAL_ERROR "${HEADER} contains non-ASCII bytes")
+endif()
+file(READ "${HEADER}" content)
+string(FIND "${content}" "\\342\\207\\224" if_pos)
+string(FIND "${content}" "\\342\\200\\246" ellipsis_pos)
+if(if_pos EQUAL -1 OR ellipsis_pos EQUAL -1)
+    message(FATAL_ERROR "${HEADER} does not preserve expected UTF-8 escapes")
+endif()

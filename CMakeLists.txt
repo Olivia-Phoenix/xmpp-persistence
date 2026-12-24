@@ -98,4 +98,7 @@ if(XMP_BUILD_TESTS)
         target_link_libraries(test_sqlite_open PRIVATE Threads::Threads)
     endif()
     add_test(NAME xmp_sqlite_open COMMAND test_sqlite_open)
+    add_test(NAME xmp_migrations_header_ascii
+        COMMAND "${CMAKE_COMMAND}" "-DHEADER=${XMP_MIGRATIONS_HEADER}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_migrations_header.cmake")
 endif()
