@@ -250,7 +250,7 @@ xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
             return XMP_INVALID_ARGUMENT;
         }
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db) {
         return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
     }
@@ -395,11 +395,11 @@ xmp_status xmp_sqlite_exists(xmp_txn *tx, const char *archive, const char *uid,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *state = xmp_sqlite_tx(tx);
-    if (!state || !state->db || !state->owner) {
+    if (!state || !state->db || !state->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     sqlite3_stmt *write_stmt = impl ? impl->stmt_exists : NULL;
     sqlite3_stmt *stmt = NULL;
     bool owned = false;
@@ -449,7 +449,7 @@ xmp_status xmp_sqlite_redact(xmp_txn *tx, const char *archive, const char *uid,
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db || !impl->stmt_redact ||
         !impl->stmt_exists) {
         return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
@@ -538,7 +538,7 @@ xmp_status xmp_sqlite_trim(xmp_txn *tx, const char *archive,
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_trim_boundary || !impl->stmt_trim_prefix ||
         !impl->stmt_delete_archive) {
@@ -607,7 +607,7 @@ xmp_status xmp_sqlite_purge_archive(xmp_txn *tx, const char *archive,
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_delete_archive) {
         return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
@@ -671,11 +671,11 @@ xmp_status xmp_sqlite_bounds(xmp_txn *tx, const char *archive,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *state = xmp_sqlite_tx(tx);
-    if (!state || !state->db || !state->owner) {
+    if (!state || !state->db || !state->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
         return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }
@@ -922,11 +922,11 @@ xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
         }
     }
     xmp_sqlite_txn *state = xmp_sqlite_tx(tx);
-    if (!state || !state->db || !state->owner) {
+    if (!state || !state->db || !state->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
         return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }

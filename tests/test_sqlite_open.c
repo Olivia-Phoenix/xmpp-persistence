@@ -386,6 +386,74 @@ static int test_open_unicode_path(void)
     return 0;
 }
 
+static int test_close_with_open_read_txn(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_persistence *probe = NULL;
+    xmp_error e;
+    xmp_txn *tx = NULL;
+    char uid[XMP_UID_BUF];
+    xmp_test_uid(uid, 910);
+
+    XMP_CHECK(xmp_test_db_path(&db, "close-read-tx") == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    tx = xmp_test_write(p);
+    xmp_new_message m = xmp_test_msg("bob@x", 123, "<message>x</message>", "x");
+    xmp_append_result r;
+    XMP_CHECK(xmp_append(tx, "alice@x", uid, &m, &r, &e) == XMP_OK);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    xmp_close(p);
+    p = NULL;
+
+    /* The open read transaction keeps impl and the process lock alive. */
+    XMP_CHECK(xmp_sqlite_open(db.path, &probe, &e) == XMP_UNAVAILABLE && probe == NULL);
+
+    bool exists = false;
+    XMP_CHECK(xmp_exists(tx, "alice@x", uid, &exists, &e) == XMP_OK && exists);
+    XMP_CHECK(xmp_commit(tx, &e) == XMP_OK);
+
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    xmp_close(p);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
+static int test_close_with_open_write_txn(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_persistence *probe = NULL;
+    xmp_error e;
+    xmp_txn *tx = NULL;
+    char uid[XMP_UID_BUF];
+    xmp_test_uid(uid, 911);
+
+    XMP_CHECK(xmp_test_db_path(&db, "close-write-tx") == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    tx = xmp_test_write(p);
+    xmp_new_message m = xmp_test_msg("bob@x", 123, "<message>x</message>", "x");
+    xmp_append_result r;
+    XMP_CHECK(xmp_append(tx, "alice@x", uid, &m, &r, &e) == XMP_OK);
+
+    xmp_close(p);
+    p = NULL;
+
+    XMP_CHECK(xmp_sqlite_open(db.path, &probe, &e) == XMP_UNAVAILABLE && probe == NULL);
+    XMP_CHECK(xmp_commit(tx, &e) == XMP_OK);
+
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    tx = xmp_test_read(p);
+    bool exists = false;
+    XMP_CHECK(xmp_exists(tx, "alice@x", uid, &exists, &e) == XMP_OK && exists);
+    xmp_test_commit(tx);
+    xmp_close(p);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
 static int test_free_helpers_zero_safe(void)
 {
     xmp_archive_page page;
@@ -445,6 +513,8 @@ int main(void)
     failures += test_transaction_lifecycle() != 0;
     failures += test_open_invalid_path() != 0;
     failures += test_open_unicode_path() != 0;
+    failures += test_close_with_open_read_txn() != 0;
+    failures += test_close_with_open_write_txn() != 0;
     failures += test_free_helpers_zero_safe() != 0;
 
     if (failures != 0) {

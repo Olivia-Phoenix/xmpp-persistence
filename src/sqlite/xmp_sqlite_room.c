@@ -474,11 +474,11 @@ xmp_status xmp_sqlite_room_exists(xmp_sqlite_txn *tx, const char *jid,
     if (exists) {
         *exists = false;
     }
-    if (!tx || !tx->db || !tx->owner || !jid || jid[0] == '\0' || !exists) {
+    if (!tx || !tx->db || !tx->impl || !jid || jid[0] == '\0' || !exists) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)tx->owner->impl;
+    xmp_sqlite_impl *impl = tx->impl;
     if (!impl) {
         return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }
@@ -534,7 +534,7 @@ xmp_status xmp_sqlite_room_claim(xmp_txn *tx, const char *jid,
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db || !impl->stmt_room_insert ||
         !impl->stmt_room_gen_select || !impl->stmt_room_gen_upsert ||
         !impl->stmt_room_owner_insert || !impl->stmt_room_select) {
@@ -670,11 +670,11 @@ xmp_status xmp_sqlite_room_get(xmp_txn *tx, const char *jid, xmp_room *out,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *state = xmp_sqlite_tx(tx);
-    if (!state || !state->db || !state->owner) {
+    if (!state || !state->db || !state->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
         return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }
@@ -698,11 +698,11 @@ xmp_status xmp_sqlite_room_list(xmp_txn *tx, bool filter_state,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *st = xmp_sqlite_tx(tx);
-    if (!st || !st->db || !st->owner) {
+    if (!st || !st->db || !st->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)st->owner->impl;
+    xmp_sqlite_impl *impl = st->impl;
     if (!impl) {
         return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }
@@ -792,11 +792,11 @@ xmp_status xmp_sqlite_room_get_config(xmp_txn *tx, const char *jid,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *st = xmp_sqlite_tx(tx);
-    if (!st || !st->db || !st->owner) {
+    if (!st || !st->db || !st->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)st->owner->impl;
+    xmp_sqlite_impl *impl = st->impl;
     if (!impl) {
         return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }
@@ -1019,7 +1019,7 @@ xmp_status xmp_sqlite_room_set_config(xmp_txn *tx, const char *jid,
     if (status != XMP_OK) {
         return status;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_state_select || !impl->stmt_room_activate ||
         !impl->stmt_room_select || !impl->stmt_room_config_delete ||
@@ -1113,7 +1113,7 @@ xmp_status xmp_sqlite_room_configure(xmp_txn *tx, const char *jid,
     if (status != XMP_OK) {
         return status;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_state_select || !impl->stmt_room_select ||
         !impl->stmt_room_config_delete || !impl->stmt_room_config_insert) {
@@ -1183,7 +1183,7 @@ xmp_status xmp_sqlite_room_set_subject(xmp_txn *tx, const char *jid,
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_subject_select ||
         !impl->stmt_room_subject_update) {
@@ -1260,7 +1260,7 @@ xmp_status xmp_sqlite_room_destroy(xmp_txn *tx, const char *jid,
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db || !impl->stmt_room_destroy) {
         return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
     }
@@ -1297,7 +1297,7 @@ xmp_status xmp_sqlite_room_sweep_expired(xmp_txn *tx, int64_t now,
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_expire_list || !impl->stmt_room_expire_delete) {
         return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
@@ -1515,11 +1515,11 @@ xmp_status xmp_sqlite_room_affiliation(xmp_txn *tx, const char *jid,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *state = xmp_sqlite_tx(tx);
-    if (!state || !state->db || !state->owner) {
+    if (!state || !state->db || !state->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
         return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }
@@ -1571,7 +1571,7 @@ xmp_status xmp_sqlite_room_set_affiliation(xmp_txn *tx, const char *jid,
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_exists || !impl->stmt_aff_select ||
         !impl->stmt_aff_delete || !impl->stmt_aff_upsert) {
@@ -1674,11 +1674,11 @@ xmp_status xmp_sqlite_room_list_affiliations(xmp_txn *tx, const char *jid,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *state = xmp_sqlite_tx(tx);
-    if (!state || !state->db || !state->owner) {
+    if (!state || !state->db || !state->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
         return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }
@@ -1767,11 +1767,11 @@ xmp_status xmp_sqlite_room_role(xmp_txn *tx, const char *jid,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *state = xmp_sqlite_tx(tx);
-    if (!state || !state->db || !state->owner) {
+    if (!state || !state->db || !state->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
         return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }
@@ -1819,7 +1819,7 @@ xmp_status xmp_sqlite_room_set_role(xmp_txn *tx, const char *jid,
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_exists || !impl->stmt_role_delete ||
         !impl->stmt_role_upsert) {
@@ -1868,11 +1868,11 @@ xmp_status xmp_sqlite_room_list_roles(xmp_txn *tx, const char *jid,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *state = xmp_sqlite_tx(tx);
-    if (!state || !state->db || !state->owner) {
+    if (!state || !state->db || !state->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
-    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
         return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }

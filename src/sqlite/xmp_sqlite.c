@@ -98,7 +98,7 @@ xmp_status xmp_sqlite_require_write(xmp_txn *tx, xmp_sqlite_txn **state,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *s = xmp_sqlite_tx(tx);
-    if (!s || !s->is_write || !s->db || !s->owner) {
+    if (!s || !s->is_write || !s->db || !s->impl) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
@@ -438,26 +438,56 @@ static xmp_status sqlite_run_initial_migration(xmp_sqlite_impl *impl,
     return XMP_OK;
 }
 
+static void sqlite_impl_teardown(xmp_sqlite_impl *impl)
+{
+    if (!impl) {
+        return;
+    }
+    xmp_sqlite_finalize_archive(impl);
+    xmp_sqlite_finalize_room(impl);
+    xmp_sqlite_finalize_admin(impl);
+    if (impl->write_db) {
+        sqlite3_close(impl->write_db);
+        impl->write_db = NULL;
+    }
+    sqlite_release_lock(impl);
+    xmp_mutex_destroy(&impl->mutex);
+    xmp_mutex_destroy(&impl->ref_mutex);
+    free(impl->path);
+    free(impl);
+}
+
+static void sqlite_impl_ref(xmp_sqlite_impl *impl)
+{
+    xmp_mutex_lock(&impl->ref_mutex);
+    impl->refs++;
+    xmp_mutex_unlock(&impl->ref_mutex);
+}
+
+static void sqlite_impl_unref(xmp_sqlite_impl *impl)
+{
+    bool last = false;
+    xmp_mutex_lock(&impl->ref_mutex);
+    if (impl->refs > 0) {
+        impl->refs--;
+    }
+    last = impl->refs == 0;
+    xmp_mutex_unlock(&impl->ref_mutex);
+    if (last) {
+        sqlite_impl_teardown(impl);
+    }
+}
+
 static void sqlite_close(xmp_persistence *p)
 {
     if (!p) {
         return;
     }
     xmp_sqlite_impl *impl = (xmp_sqlite_impl *)p->impl;
-    if (impl) {
-        xmp_sqlite_finalize_archive(impl);
-        xmp_sqlite_finalize_room(impl);
-        xmp_sqlite_finalize_admin(impl);
-        if (impl->write_db) {
-            sqlite3_close(impl->write_db);
-            impl->write_db = NULL;
-        }
-        sqlite_release_lock(impl);
-        xmp_mutex_destroy(&impl->mutex);
-        free(impl->path);
-        free(impl);
-    }
     free(p);
+    if (impl) {
+        sqlite_impl_unref(impl);
+    }
 }
 
 static xmp_status sqlite_write_begin(xmp_persistence *p, xmp_txn **out,
@@ -488,9 +518,10 @@ static xmp_status sqlite_write_begin(xmp_persistence *p, xmp_txn **out,
         free(tx);
         return status;
     }
-    state->owner = p;
+    state->impl = impl;
     state->db = impl->write_db;
     state->is_write = true;
+    sqlite_impl_ref(impl);
     tx->ops = p->ops;
     tx->impl = state;
     tx->is_write = true;
@@ -543,9 +574,10 @@ static xmp_status sqlite_read_begin(xmp_persistence *p, xmp_txn **out,
         xmp_err_no_memory(err);
         return XMP_NO_MEMORY;
     }
-    state->owner = p;
+    state->impl = impl;
     state->db = db;
     state->is_write = false;
+    sqlite_impl_ref(impl);
     tx->ops = p->ops;
     tx->impl = state;
     tx->is_write = false;
@@ -560,6 +592,7 @@ static xmp_status sqlite_commit(xmp_txn *tx, xmp_error *err)
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_txn *state = (xmp_sqlite_txn *)tx->impl;
+    xmp_sqlite_impl *impl = state->impl;
     xmp_status status = XMP_OK;
     if (state->is_write) {
         int rc = sqlite3_exec(state->db, "COMMIT;", NULL, NULL, NULL);
@@ -567,13 +600,13 @@ static xmp_status sqlite_commit(xmp_txn *tx, xmp_error *err)
             (void)sqlite3_exec(state->db, "ROLLBACK;", NULL, NULL, NULL);
             status = xmp_sqlite_map_rc(err, rc);
         }
-        xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
         xmp_mutex_unlock(&impl->mutex);
     } else if (state->db) {
         sqlite3_close(state->db);
     }
     free(state);
     free(tx);
+    sqlite_impl_unref(impl);
     return status;
 }
 
@@ -583,15 +616,16 @@ static void sqlite_rollback(xmp_txn *tx)
         return;
     }
     xmp_sqlite_txn *state = (xmp_sqlite_txn *)tx->impl;
+    xmp_sqlite_impl *impl = state->impl;
     if (state->is_write) {
         (void)sqlite3_exec(state->db, "ROLLBACK;", NULL, NULL, NULL);
-        xmp_sqlite_impl *impl = (xmp_sqlite_impl *)state->owner->impl;
         xmp_mutex_unlock(&impl->mutex);
     } else if (state->db) {
         sqlite3_close(state->db);
     }
     free(state);
     free(tx);
+    sqlite_impl_unref(impl);
 }
 
 static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
@@ -741,6 +775,8 @@ xmp_status xmp_sqlite_open_variant(const char *path,
     }
 
     xmp_mutex_init(&impl->mutex);
+    xmp_mutex_init(&impl->ref_mutex);
+    impl->refs = 1;
     mutex_ready = true;
 
     p->ops = &xmp_sqlite_backend_ops;

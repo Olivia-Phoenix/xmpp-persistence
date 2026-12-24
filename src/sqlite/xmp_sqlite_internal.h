@@ -30,6 +30,8 @@ typedef struct {
 #endif
     sqlite3 *write_db;
     xmp_mutex mutex;
+    xmp_mutex ref_mutex;
+    size_t refs;
     xmp_sqlite_order_kind order_kind;
     sqlite3_stmt *stmt_ts_max;
     sqlite3_stmt *stmt_insert_message;
@@ -79,7 +81,7 @@ typedef struct {
 } xmp_sqlite_impl;
 
 typedef struct {
-    xmp_persistence *owner;
+    xmp_sqlite_impl *impl;
     sqlite3 *db;
     bool is_write;
 } xmp_sqlite_txn;
