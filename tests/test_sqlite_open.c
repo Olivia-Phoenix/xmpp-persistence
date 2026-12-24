@@ -1,10 +1,17 @@
 #include <sqlite3.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "test_support.h"
 #include "xmpp_persistence.h"
 #include "xmpp_persistence_sqlite.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 static int raw_exec(sqlite3 *db, const char *sql)
 {
@@ -192,6 +199,37 @@ static int raw_open_and_check_schema(const char *path)
     return failed;
 }
 
+static int utf8_path_exists(const char *path)
+{
+#ifdef _WIN32
+    wchar_t wide[XMP_TEST_PATH_MAX + 32];
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1,
+                                wide,
+                                (int)(sizeof(wide) / sizeof(wide[0])));
+    if (n <= 0) {
+        return 0;
+    }
+    return GetFileAttributesW(wide) != INVALID_FILE_ATTRIBUTES;
+#else
+    return access(path, F_OK) == 0;
+#endif
+}
+
+static void utf8_path_remove(const char *path)
+{
+#ifdef _WIN32
+    wchar_t wide[XMP_TEST_PATH_MAX + 32];
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1,
+                                wide,
+                                (int)(sizeof(wide) / sizeof(wide[0])));
+    if (n > 0) {
+        (void)DeleteFileW(wide);
+    }
+#else
+    (void)remove(path);
+#endif
+}
+
 static int test_open_creates_schema_v1(void)
 {
     xmp_test_db db;
@@ -299,6 +337,55 @@ static int test_open_invalid_path(void)
     return 0;
 }
 
+static int test_open_unicode_path(void)
+{
+    static const char label[] = "unicode-\xC3\xA9" "-lock";
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_txn *tx = NULL;
+    char lock_path[XMP_TEST_PATH_MAX + 16];
+    char path[XMP_TEST_PATH_MAX + 16];
+    char u1[XMP_UID_BUF];
+
+    xmp_test_uid(u1, 900);
+    XMP_CHECK(xmp_test_db_path(&db, label) == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK && p != NULL);
+
+    int n = snprintf(lock_path, sizeof(lock_path), "%s.lock", db.path);
+    XMP_CHECK(n > 0 && (size_t)n < sizeof(lock_path));
+    XMP_CHECK(utf8_path_exists(lock_path));
+
+    XMP_CHECK(xmp_write_begin(p, &tx, &e) == XMP_OK && tx != NULL);
+    xmp_new_message m =
+        xmp_test_msg("bob@x", 1234, "<message>u</message>", "u");
+    xmp_append_result r;
+    XMP_CHECK(xmp_append(tx, "alice@x", u1, &m, &r, &e) == XMP_OK);
+    XMP_CHECK(r.stored && r.ts == 1234);
+    XMP_CHECK(xmp_commit(tx, &e) == XMP_OK);
+    tx = NULL;
+    xmp_close(p);
+    p = NULL;
+
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK && p != NULL);
+    tx = xmp_test_read(p);
+    bool ex = false;
+    XMP_CHECK(xmp_exists(tx, "alice@x", u1, &ex, &e) == XMP_OK && ex);
+    xmp_test_commit(tx);
+    xmp_close(p);
+    p = NULL;
+
+    static const char *const suffixes[] = {"", "-wal", "-shm", ".lock"};
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+        n = snprintf(path, sizeof(path), "%s%s", db.path, suffixes[i]);
+        if (n > 0 && (size_t)n < sizeof(path)) {
+            utf8_path_remove(path);
+        }
+    }
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
 static int test_free_helpers_zero_safe(void)
 {
     xmp_archive_page page;
@@ -357,6 +444,7 @@ int main(void)
     failures += test_open_rejects_second_handle() != 0;
     failures += test_transaction_lifecycle() != 0;
     failures += test_open_invalid_path() != 0;
+    failures += test_open_unicode_path() != 0;
     failures += test_free_helpers_zero_safe() != 0;
 
     if (failures != 0) {

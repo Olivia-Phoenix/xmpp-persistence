@@ -38,8 +38,6 @@ typedef struct {
     sqlite3_stmt *stmt_exists;
     sqlite3_stmt *stmt_bounds_first;
     sqlite3_stmt *stmt_bounds_last;
-    sqlite3_stmt *stmt_page_asc;
-    sqlite3_stmt *stmt_page_desc;
     sqlite3_stmt *stmt_redact;
     sqlite3_stmt *stmt_trim_boundary;
     sqlite3_stmt *stmt_trim_prefix;
@@ -101,12 +99,12 @@ int xmp_bind_text(sqlite3_stmt *stmt, int idx, const char *s);
 int xmp_bind_blob(sqlite3_stmt *stmt, int idx, const void *data, size_t len);
 void xmp_stmt_reset(sqlite3_stmt *stmt);
 
-void xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
-                           const xmp_order_key *key,
-                           xmp_sqlite_order_kind kind);
-void xmp_sqlite_bind_order_or_null(sqlite3_stmt *st, int idx, bool has,
-                                   const xmp_order_key *key,
-                                   xmp_sqlite_order_kind kind);
+int xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
+                          const xmp_order_key *key,
+                          xmp_sqlite_order_kind kind);
+int xmp_sqlite_bind_order_or_null(sqlite3_stmt *st, int idx, bool has,
+                                  const xmp_order_key *key,
+                                  xmp_sqlite_order_kind kind);
 void xmp_sqlite_column_order(sqlite3_stmt *st, int col,
                              xmp_sqlite_order_kind kind, xmp_order_key *out);
 xmp_status xmp_sqlite_alloc_order(xmp_sqlite_impl *impl, xmp_order_key *out,

@@ -1121,6 +1121,14 @@ static int test_page_invalid_arguments(const xmp_test_backend *b)
     XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_INVALID_ARGUMENT);
     XMP_CHECK(page_is_zeroed(&pg));
 
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    q.include_groupchat = (xmp_groupchat_filter)99;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(e.code == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(page_is_zeroed(&pg));
+
     const char *bad_ids[1] = {"not-a-uid"};
     memset(&q, 0, sizeof(q));
     q.limit = 10;
