@@ -5,29 +5,37 @@
 #include "xmpp_persistence.h"
 #include "xmpp_persistence_sqlite.h"
 
-#ifndef XMP_TEST_HELPER_DIR
-#define XMP_TEST_HELPER_DIR "."
+#ifndef XMP_CRASH_WRITER_PATH
+#define XMP_CRASH_WRITER_PATH "./xmp_crash_writer"
 #endif
 
+#ifndef XMP_LOCK_PROBE_PATH
+#define XMP_LOCK_PROBE_PATH "./xmp_lock_probe"
+#endif
+
+/* On Windows system() runs the command via cmd.exe /c, which strips the
+ * first and last quote when the command starts with a quoted program and
+ * has additional quoted arguments. Wrapping the whole command in an extra
+ * pair of quotes preserves every argument's quoting. */
 #ifdef _WIN32
-#define XMP_EXE_SUFFIX ".exe"
+#define HELPER_CMD_FMT "\"\"%s\" \"%s\"\""
+#define HELPER_CMD2_FMT "\"\"%s\" \"%s\" \"%s\"\""
 #else
-#define XMP_EXE_SUFFIX ""
+#define HELPER_CMD_FMT "\"%s\" \"%s\""
+#define HELPER_CMD2_FMT "\"%s\" \"%s\" \"%s\""
 #endif
 
-static int helper_cmd(char *out, size_t out_size, const char *name,
+static int helper_cmd(char *out, size_t out_size, const char *exe,
                       const char *arg)
 {
-    int n = snprintf(out, out_size, "\"%s/%s%s\" \"%s\"", XMP_TEST_HELPER_DIR,
-                     name, XMP_EXE_SUFFIX, arg);
+    int n = snprintf(out, out_size, HELPER_CMD_FMT, exe, arg);
     return n < 0 || (size_t)n >= out_size;
 }
 
-static int helper_cmd2(char *out, size_t out_size, const char *name,
+static int helper_cmd2(char *out, size_t out_size, const char *exe,
                        const char *mode, const char *arg)
 {
-    int n = snprintf(out, out_size, "\"%s/%s%s\" \"%s\" \"%s\"",
-                     XMP_TEST_HELPER_DIR, name, XMP_EXE_SUFFIX, mode, arg);
+    int n = snprintf(out, out_size, HELPER_CMD2_FMT, exe, mode, arg);
     return n < 0 || (size_t)n >= out_size;
 }
 
@@ -39,7 +47,7 @@ static int test_crash_recovery_preserves_committed_only(void)
     char cmd[2 * XMP_TEST_PATH_MAX + 128];
 
     XMP_CHECK(xmp_test_db_path(&db, "crash") == 0);
-    XMP_CHECK(helper_cmd(cmd, sizeof(cmd), "xmp_crash_writer", db.path) == 0);
+    XMP_CHECK(helper_cmd(cmd, sizeof(cmd), XMP_CRASH_WRITER_PATH, db.path) == 0);
     XMP_CHECK(xmp_test_system(cmd) == 0);
     XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK && p != NULL);
 
@@ -92,11 +100,11 @@ static int test_process_lock_rejects_second_process(void)
 
     XMP_CHECK(xmp_test_db_path(&db, "proc-lock") == 0);
     XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK && p != NULL);
-    XMP_CHECK(helper_cmd2(cmd, sizeof(cmd), "xmp_lock_probe", "locked",
+    XMP_CHECK(helper_cmd2(cmd, sizeof(cmd), XMP_LOCK_PROBE_PATH, "locked",
                           db.path) == 0);
     XMP_CHECK(xmp_test_system(cmd) == 0);
     xmp_close(p);
-    XMP_CHECK(helper_cmd2(cmd, sizeof(cmd), "xmp_lock_probe", "free",
+    XMP_CHECK(helper_cmd2(cmd, sizeof(cmd), XMP_LOCK_PROBE_PATH, "free",
                           db.path) == 0);
     XMP_CHECK(xmp_test_system(cmd) == 0);
     xmp_test_db_cleanup(&db);
