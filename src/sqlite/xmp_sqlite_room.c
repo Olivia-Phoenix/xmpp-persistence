@@ -1480,7 +1480,8 @@ xmp_status xmp_sqlite_room_set_affiliation(xmp_txn *tx, const char *jid,
     if (!jid || jid[0] == '\0' || !bare || bare[0] == '\0' ||
         (unsigned)affiliation > (unsigned)XMP_AFF_OUTCAST ||
         (unsigned)nick_action > (unsigned)XMP_NICK_SET ||
-        (nick_action == XMP_NICK_SET && !nick)) {
+        (nick_action == XMP_NICK_SET && !nick &&
+         affiliation != XMP_AFF_NONE && affiliation != XMP_AFF_OUTCAST)) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }

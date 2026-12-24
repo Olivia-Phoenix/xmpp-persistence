@@ -1445,6 +1445,47 @@ static int test_room_set_config_rejects_too_many_fields(
     return 0;
 }
 
+static int test_affiliation_delete_and_outcast_ignore_null_nick(
+    const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_room room;
+    xmp_affiliation_list list;
+    bool created = false;
+
+    XMP_CHECK(xmp_test_open(b, "room-aff-null-nick", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    XMP_CHECK(xmp_room_claim(tx, "r@muc", "owner@x", 100, 500, &room,
+                             &created, &e) == XMP_OK);
+    XMP_CHECK(created);
+    xmp_room_free(&room);
+
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_SET, "Bobby", &e) == XMP_OK);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_OUTCAST,
+                                       XMP_NICK_SET, NULL, &e) == XMP_OK);
+    memset(&list, 0xAB, sizeof(list));
+    XMP_CHECK(xmp_room_list_affiliations(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 2 && list.items != NULL);
+    XMP_CHECK(list.items[0].affiliation == XMP_AFF_OUTCAST &&
+              list.items[0].reserved_nick == NULL);
+    xmp_affiliation_list_free(&list);
+
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_SET, "Bobby", &e) == XMP_OK);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_NONE,
+                                       XMP_NICK_SET, NULL, &e) == XMP_OK);
+    xmp_affiliation aff = XMP_AFF_OWNER;
+    XMP_CHECK(xmp_room_affiliation(tx, "r@muc", "bob@x", &aff, &e) == XMP_OK);
+    XMP_CHECK(aff == XMP_AFF_NONE);
+
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
 int xmp_contract_room(const xmp_test_backend *b)
 {
     if (!b || !b->open) {
@@ -1468,6 +1509,8 @@ int xmp_contract_room(const xmp_test_backend *b)
     failures +=
         test_room_write_ops_reject_read_txn_and_invalid_args(b) != 0;
     failures += test_affiliations_set_get_list_and_nick_rules(b) != 0;
+    failures +=
+        test_affiliation_delete_and_outcast_ignore_null_nick(b) != 0;
     failures += test_roles_set_get_list(b) != 0;
     failures +=
         test_room_destroy_cascades_config_affiliations_roles(b) != 0;
