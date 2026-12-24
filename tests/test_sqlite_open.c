@@ -183,7 +183,7 @@ static int raw_open_and_check_schema(const char *path)
         return 1;
     }
 
-    if (raw_pragma_int(db, "PRAGMA user_version;", &value) != 0 || value != 1) {
+    if (raw_pragma_int(db, "PRAGMA user_version;", &value) != 0 || value != 2) {
         failed = 1;
     }
     if (!failed &&
@@ -255,7 +255,7 @@ static int test_open_refuses_newer_schema(void)
     xmp_persistence *p = (xmp_persistence *)1;
     xmp_error e;
     XMP_CHECK(xmp_test_db_path(&db, "open-newer") == 0);
-    XMP_CHECK(raw_make_db_with_user_version(db.path, 2) == 0);
+    XMP_CHECK(raw_make_db_with_user_version(db.path, 3) == 0);
     XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_UNAVAILABLE);
     XMP_CHECK(p == NULL);
     xmp_test_db_cleanup(&db);
@@ -528,6 +528,111 @@ static int test_open_rejects_symlink_alias(void)
 }
 #endif
 
+static int raw_exec_migration_file(sqlite3 *db, const char *name)
+{
+    char path[XMP_TEST_PATH_MAX + 256];
+    int n = snprintf(path, sizeof(path), "%s/%s",
+                     XMP_TEST_MIGRATIONS_DIR, name);
+    if (n < 0 || (size_t)n >= sizeof(path)) {
+        return 1;
+    }
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return 1;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return 1;
+    }
+    long size = ftell(f);
+    if (size < 0) {
+        fclose(f);
+        return 1;
+    }
+    rewind(f);
+    char *sql = malloc((size_t)size + 1);
+    if (!sql) {
+        fclose(f);
+        return 1;
+    }
+    size_t got = fread(sql, 1, (size_t)size, f);
+    fclose(f);
+    if (got != (size_t)size) {
+        free(sql);
+        return 1;
+    }
+    sql[size] = '\0';
+    int rc = sqlite3_exec(db, sql, NULL, NULL, NULL) == SQLITE_OK ? 0 : 1;
+    free(sql);
+    return rc;
+}
+
+static int test_upgrade_v1_generation_ledger(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_orphan_list list;
+    xmp_room room;
+    bool created = false;
+    int64_t deleted = -1;
+
+    XMP_CHECK(xmp_test_db_path(&db, "upgrade-v1-ledger") == 0);
+    sqlite3 *raw = NULL;
+    XMP_CHECK(sqlite3_open_v2(db.path, &raw,
+                              SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+                              NULL) == SQLITE_OK);
+    XMP_CHECK(raw_exec_migration_file(raw, "0001_init.sql") == 0);
+    XMP_CHECK(raw_exec(raw,
+                       "PRAGMA user_version=1;"
+                       "INSERT INTO room_generations (jid, generation) "
+                       "VALUES ('r@muc', 3);"
+                       "INSERT INTO messages (uid, archive, ts, with_jid, kind, "
+                       "body, stanza) VALUES ("
+                       "'00000000-0000-4000-8000-000000000001',"
+                       "'r@muc#2',100,'sender@x','groupchat','hi',X'01');") == 0);
+    sqlite3_close(raw);
+
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    memset(&list, 0, sizeof(list));
+    XMP_CHECK(xmp_orphan_list(tx, &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 1 && list.items != NULL);
+    XMP_CHECK(list.items[0].generation == 2 &&
+              strcmp(list.items[0].archive, "r@muc#2") == 0 &&
+              list.items[0].messages == 1 &&
+              list.items[0].first_ts == 100 &&
+              list.items[0].last_ts == 100);
+    xmp_orphan_list_free(&list);
+
+    XMP_CHECK(xmp_orphan_delete(tx, "r@muc", 4, &deleted, &e) == XMP_NOT_FOUND);
+    XMP_CHECK(xmp_room_claim(tx, "r@muc", "owner@x", 200, 50, &room,
+                             &created, &e) == XMP_OK);
+    XMP_CHECK(created && room.archive != NULL &&
+              strcmp(room.archive, "r@muc#4") == 0);
+    xmp_room_free(&room);
+    xmp_test_commit(tx);
+    xmp_close(p);
+
+    int version = 0;
+    XMP_CHECK(sqlite3_open_v2(db.path, &raw, SQLITE_OPEN_READONLY, NULL) ==
+              SQLITE_OK);
+    XMP_CHECK(raw_pragma_int(raw, "PRAGMA user_version;", &version) == 0 &&
+              version == 2);
+    sqlite3_stmt *stmt = NULL;
+    XMP_CHECK(sqlite3_prepare_v2(
+                  raw,
+                  "SELECT COUNT(*) FROM room_generations WHERE jid='r@muc';",
+                  -1, &stmt, NULL) == SQLITE_OK);
+    XMP_CHECK(sqlite3_step(stmt) == SQLITE_ROW &&
+              sqlite3_column_int(stmt, 0) == 4);
+    sqlite3_finalize(stmt);
+    sqlite3_close(raw);
+
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
 static int test_free_helpers_zero_safe(void)
 {
     xmp_archive_page page;
@@ -583,6 +688,7 @@ int main(void)
     int failures = 0;
     failures += test_open_creates_schema_v1() != 0;
     failures += test_open_refuses_newer_schema() != 0;
+    failures += test_upgrade_v1_generation_ledger() != 0;
     failures += test_open_rejects_second_handle() != 0;
     failures += test_transaction_lifecycle() != 0;
     failures += test_open_invalid_path() != 0;

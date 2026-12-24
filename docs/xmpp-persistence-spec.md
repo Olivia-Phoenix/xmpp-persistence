@@ -404,8 +404,9 @@ CREATE TABLE rooms (
 );
 
 CREATE TABLE room_generations (
-  jid        TEXT PRIMARY KEY,              -- bare JID; no FK: this ledger outlives the room
-  generation INTEGER NOT NULL CHECK (generation >= 1)
+  jid        TEXT    NOT NULL,              -- bare JID; no FK: this ledger outlives the room
+  generation INTEGER NOT NULL CHECK (generation >= 1),
+  PRIMARY KEY (jid, generation)             -- one row per issued generation
 );
 
 CREATE TABLE room_config (
@@ -435,7 +436,7 @@ CREATE TABLE room_roles (
 - `room_config.value` is verbatim as submitted. Interpret booleans only where needed: `'1'` or `'true'` (case-insensitive) is true. The only var the layer itself interprets is `muc#roomconfig_persistentroom` (D12). `FORM_TYPE` is dropped on insert (D11).
 - `room_affiliations.jid` and `room_roles.jid` are bare JIDs. Affiliations outlive the occupant by definition.[^8]
 - `ON DELETE CASCADE` is why `foreign_keys = ON` is not optional.
-- `room_generations` is the per-JID high-water mark for the archive generation (D23). It is a ledger, not room state: `room_claim` raises it when — and only when — it actually creates a room, `room_destroy` and `room_sweep_expired` never touch it, and no CASCADE reaches it because it has no foreign key. One row per room bare JID ever claimed, kept forever; a few dozen bytes each. Its only job is that `<jid>#<n>` is never issued twice, which would hand a stale cursor and its disclosure to a new room.
+- `room_generations` is the generation ledger for room archives (D23). It is a ledger, not room state: `room_claim` inserts the row for the generation it creates — and only when it actually creates a room; `room_destroy` and `room_sweep_expired` never touch it, and no CASCADE reaches it because it has no foreign key. One row per issued generation `(jid, generation)`, kept forever; the per-JID high-water mark is `MAX(generation)`. Its only job is that `<jid>#<n>` is never issued twice, which would hand a stale cursor and its disclosure to a new room, and it lets the admin queries select issued generations directly without expanding a range.
 - `rooms.generation` is the room's current generation; there is no `archive` column. The adapter computes `f"{jid}#{generation}"` and exposes it as `Room.archive`. Nothing ever parses an archive id back into its parts.
 - Deleting a room leaves its old generation's rows in `messages` (D13), and those rows become unreachable through the room once a new generation exists. The operator UI finds them with `orphan_list`, removes one with `orphan_delete`, or reattaches one to the live room with `room_graft` (Section 4.4, Section 6.7); `purge_archive(tx, "<jid>#<old generation>")` is the unguarded primitive underneath. Redaction of an old generation's rows works the same way and cascades to the mirror rows that point at it (`origin_archive = "<jid>#<old generation>"`).
 
@@ -444,6 +445,8 @@ CREATE TABLE room_roles (
 `PRAGMA user_version` holds the schema version. Migration N runs inside one write transaction, then sets `user_version`. On open: if `user_version` > the code's highest known version, refuse to start (downgrade would corrupt assumptions). Every migration file is append-only; never edit a shipped one.
 
 The schema in this document is unreleased: `0001_init.sql` is still being written and absorbs D13, D19 and D23 directly. No migration is specified for the pre-D19/D23 draft shapes. If a development database of that shape exists, it has no production meaning — recreate it. (A future migration that had to introduce generations retroactively could not tell an orphaned room archive from a user archive by string alone, which is one more reason to ship the generation column from the first release.)
+
+Schema version 2 (`0002_generation_ledger.sql`) replaces the single high-water row per JID in `room_generations` with one row per issued generation `(jid, generation)`, backfilling `1..high-water` for existing rooms. `PRAGMA user_version` is `2`; a newer version is refused on open.
 
 ---
 
@@ -535,17 +538,16 @@ Prefix by construction, so no holes;[^7] never reuses a uid (D1); trimmed uids n
 ### 6.5 Room lifecycle
 
 ```
-room_claim:      prev = SELECT generation FROM room_generations WHERE jid = :rom  -- NULL if never
-                 next = COALESCE(prev, 0) + 1
+room_claim:      prev = SELECT COALESCE(MAX(generation), 0) FROM room_generations WHERE jid = :rom
+                 next = prev + 1
                  INSERT INTO rooms (jid, generation, state, created_ts, config_deadline_ts)
                  VALUES (:rom, :next, 'locked', :now, :now + :timeout_ms)
                  ON CONFLICT(jid) DO NOTHING;
                  if changes() == 1:
-                     INSERT INTO room_generations (jid, generation) VALUES (:rom, :next)
-                     ON CONFLICT(jid) DO UPDATE SET generation = excluded.generation;
+                     INSERT INTO room_generations (jid, generation) VALUES (:rom, :next);
                      INSERT INTO room_affiliations ... owner
                  return (room_get, created)     -- Room.archive = :rom || '#' || generation
-                 -- the SELECT-then-UPSERT is safe because there is one writer; the
+                 -- the SELECT-then-INSERT is safe because there is one writer; the
                  -- ON CONFLICT DO NOTHING makes it harmless even if that ever changed
 
 room_set_config: UPDATE rooms SET state='active', config_deadline_ts=NULL
@@ -620,42 +622,37 @@ The rules this encodes:
 
 D14 settled as: nothing expires on a schedule. A destroyed room leaves its generation behind (D13, D23), and an administrator decides what happens to it through the three operations of Section 4.4. "Orphaned" is defined by the ledger, not by inspecting an archive id string:
 
-> A room archive `<room>#<gen>` is **orphaned** iff `gen` was issued for `<room>` — a `room_generations` row exists with `generation >= gen`, generations being issued consecutively from 1 — and no `rooms` row has `jid = <room>` and `generation = <gen>`.
+> A room archive `<room>#<gen>` is **orphaned** iff `gen` was issued for `<room>` — a `room_generations` row exists with `jid = <room>` and `generation = <gen>` — and no `rooms` row has `jid = <room>` and `generation = <gen>`.
 
-A live room's archive is never orphaned, whether the room is `locked` or `active`. Because the ledger only rises, an orphan can never become live again: a later `room_claim` on that JID issues `high-water + 1`, never `gen`. That is what makes deletion and grafting safe with no lock beyond the write transaction: the guards cannot be invalidated afterwards. An orphan may be empty (its rows deleted, grafted, or swept before any message was sent); empty orphans are simply not listed.
+A live room's archive is never orphaned, whether the room is `locked` or `active`. Because the ledger only adds rows, an orphan can never become live again: a later `room_claim` on that JID issues `MAX(generation) + 1`, never `gen`. That is what makes deletion and grafting safe with no lock beyond the write transaction: the guards cannot be invalidated afterwards. An orphan may be empty (its rows deleted, grafted, or swept before any message was sent); empty orphans are simply not listed.
 
 #### orphan_list
 
 ```sql
-WITH RECURSIVE issued(jid, gen, hi) AS (
-  SELECT jid, 1, generation FROM room_generations
-  UNION ALL
-  SELECT jid, gen + 1, hi FROM issued WHERE gen < hi
-)
-SELECT i.jid AS room, i.gen AS generation, COUNT(m.seq) AS messages,
-       (SELECT ts FROM messages WHERE archive = i.jid || '#' || i.gen
+SELECT g.jid AS room, g.generation AS generation, COUNT(m.seq) AS messages,
+       (SELECT ts FROM messages WHERE archive = g.jid || '#' || g.generation
          ORDER BY seq ASC  LIMIT 1) AS first_ts,
-       (SELECT ts FROM messages WHERE archive = i.jid || '#' || i.gen
+       (SELECT ts FROM messages WHERE archive = g.jid || '#' || g.generation
          ORDER BY seq DESC LIMIT 1) AS last_ts
-FROM issued i
-LEFT JOIN rooms r ON r.jid = i.jid
-JOIN  messages m  ON m.archive = i.jid || '#' || i.gen
-WHERE i.gen <> COALESCE(r.generation, 0)
-GROUP BY i.jid, i.gen
-ORDER BY i.jid, i.gen;
+FROM room_generations g
+LEFT JOIN rooms r ON r.jid = g.jid
+JOIN  messages m  ON m.archive = g.jid || '#' || g.generation
+WHERE g.generation <> COALESCE(r.generation, 0)
+GROUP BY g.jid, g.generation
+ORDER BY g.jid, g.generation;
 ```
 
 - The join to `messages` is an inner join: only generations that hold rows come back.
 - `first_ts`/`last_ts` are the stored `ts` of the first and last row in `seq` order (two seeks on `ix_messages_archive_seq`), not `MIN`/`MAX`: a graft can leave an archive whose `ts` is not non-decreasing (below), and then the smallest timestamp is not the first row's. `first_ts > last_ts` on an orphan row is the visible signature of such a graft.
-- The adapter forms `archive` as `<room>#<generation>`. Nothing is parsed: candidates come from `room_generations`, which has one row per JID ever claimed and is therefore tiny.
+- The adapter forms `archive` as `<room>#<generation>`. Nothing is parsed: candidates come from the per-generation `room_generations` ledger, which has one row per issued generation.
 - The `m.archive = …` predicate is an equality on the leading column of `ix_messages_archive_seq`, so each candidate is one index seek.
-- A `messages` row whose `archive` looks like a room archive but is not covered by `issued` (a hand-written row, a legacy database) is invisible to the admin list on purpose. The generational schema ships from the first release (Section 5.3), so there are none; a debug build may assert it.
+- A `messages` row whose `archive` looks like a room archive but is not covered by `room_generations` (a hand-written row, a legacy database) is invisible to the admin list on purpose. The generational schema ships from the first release (Section 5.3), so there are none; a debug build may assert it.
 
 #### orphan_delete
 
 ```python
-hi = SELECT generation FROM room_generations WHERE jid = :room       # None -> not issued
-if hi is None or not (1 <= generation <= hi):  raise NotFound('archive', archive_id)
+issued = SELECT 1 FROM room_generations WHERE jid = :room AND generation = :generation
+if issued is None:                              raise NotFound('archive', archive_id)
 if exists(SELECT 1 FROM rooms WHERE jid = :room AND generation = :generation):
     raise WrongState
 n = DELETE FROM messages WHERE archive = :room || '#' || :generation   # returns changes()
@@ -670,8 +667,8 @@ Goal: the live room continues the old generation's history. After the graft the 
 
 ```python
 # guards, same as orphan_delete, plus the target
-hi = SELECT generation FROM room_generations WHERE jid = :room
-if hi is None or not (1 <= generation <= hi):  raise NotFound('archive', archive_id)
+issued = SELECT 1 FROM room_generations WHERE jid = :room AND generation = :generation
+if issued is None:                              raise NotFound('archive', archive_id)
 live = SELECT generation FROM rooms WHERE jid = :room
 if live is None:                                raise NotFound('room', room)
 if generation == live:                          raise WrongState
@@ -694,7 +691,7 @@ Both statements run in the caller's one write transaction.
   - Appends are unaffected: `append` still clamps to `MAX(ts)` over the archive (6.1), grafted rows included, so a message stored after the graft carries a `ts` at or above every row already there, and the `INSERT` trigger still holds.
   - A wire `<delay/>` shows each row's own stored `ts`, as it did before the graft (Section 6.1). No message's advertised time changes because an administrator grafted its archive.
 - **Mirror back-references.** `origin_archive` on mirror rows still pointing at the old generation is re-pointed to the target in the same transaction, so `redact(room, uid)` on a grafted row still cascades (D22). The mirrors' own `uid`, `ts`, `with_jid` and blob do not change: the room's `<stanza-id/>` inside a leaf blob always used the bare JID, so nothing in it named the generation.
-- **No mark on the rows.** There is no "grafted from" column: the old archive id is gone from storage once the rows move, and the ledger keeps only the high-water mark. If an audit trail is wanted, it belongs in the operator UI's own log.
+- **No mark on the rows.** There is no "grafted from" column: the old archive id is gone from storage once the rows move, and the ledger keeps the per-generation row marking that generation consumed. If an audit trail is wanted, it belongs in the operator UI's own log.
 - **What is not changed.** `room_generations`, `rooms`, `room_config`, affiliations and roles: the live room's generation does not move and the old generation stays consumed. `orphan_list` no longer shows the grafted generation (no rows); `orphan_delete` on it returns 0; a second `room_graft` of it moves 0, so nothing can be grafted twice.
 - **Empty orphan / empty target.** Both are valid: an empty old generation grafts nothing (`moved=0`); an empty target receives the history as its whole archive. Grafting the live archive itself is `WrongState`, and a missing live room is `NotFound('room')` — the UI's list is stale and should be re-fetched.
 - **Concurrency.** The only caller-visible races are a room destroyed or claimed between the UI's list and the button press, and both show up as the guards above. One writer, one transaction, and the orphan can never become live; no extra locking.

@@ -18,10 +18,9 @@
     "config_deadline_ts) VALUES (?1, ?2, 'locked', ?3, ?4) "                   \
     "ON CONFLICT(jid) DO NOTHING"
 #define SQL_ROOM_GEN_SELECT                                                    \
-    "SELECT generation FROM room_generations WHERE jid = ?1"
-#define SQL_ROOM_GEN_UPSERT                                                    \
-    "INSERT INTO room_generations (jid, generation) VALUES (?1, ?2) "          \
-    "ON CONFLICT(jid) DO UPDATE SET generation = excluded.generation"
+    "SELECT COALESCE(MAX(generation), 0) FROM room_generations WHERE jid = ?1"
+#define SQL_ROOM_GEN_INSERT                                                    \
+    "INSERT INTO room_generations (jid, generation) VALUES (?1, ?2)"
 #define SQL_ROOM_OWNER_INSERT                                                  \
     "INSERT INTO room_affiliations (room, jid, affiliation, reserved_nick) "   \
     "VALUES (?1, ?2, 'owner', NULL)"
@@ -101,8 +100,8 @@ xmp_status xmp_sqlite_prepare_room(xmp_sqlite_impl *impl, xmp_error *err)
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one_room(impl->write_db, SQL_ROOM_GEN_UPSERT,
-                              &impl->stmt_room_gen_upsert, err);
+    status = prepare_one_room(impl->write_db, SQL_ROOM_GEN_INSERT,
+                              &impl->stmt_room_gen_insert, err);
     if (status != XMP_OK) {
         goto fail;
     }
@@ -236,8 +235,8 @@ void xmp_sqlite_finalize_room(xmp_sqlite_impl *impl)
     impl->stmt_room_insert = NULL;
     sqlite3_finalize(impl->stmt_room_gen_select);
     impl->stmt_room_gen_select = NULL;
-    sqlite3_finalize(impl->stmt_room_gen_upsert);
-    impl->stmt_room_gen_upsert = NULL;
+    sqlite3_finalize(impl->stmt_room_gen_insert);
+    impl->stmt_room_gen_insert = NULL;
     sqlite3_finalize(impl->stmt_room_owner_insert);
     impl->stmt_room_owner_insert = NULL;
     sqlite3_finalize(impl->stmt_room_select);
@@ -536,7 +535,7 @@ xmp_status xmp_sqlite_room_claim(xmp_txn *tx, const char *jid,
     }
     xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db || !impl->stmt_room_insert ||
-        !impl->stmt_room_gen_select || !impl->stmt_room_gen_upsert ||
+        !impl->stmt_room_gen_select || !impl->stmt_room_gen_insert ||
         !impl->stmt_room_owner_insert || !impl->stmt_room_select) {
         return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
     }
@@ -595,7 +594,7 @@ xmp_status xmp_sqlite_room_claim(xmp_txn *tx, const char *jid,
     xmp_stmt_reset(stmt);
 
     if (was_created) {
-        stmt = impl->stmt_room_gen_upsert;
+        stmt = impl->stmt_room_gen_insert;
         xmp_stmt_reset(stmt);
         status = bind_rc(stmt, xmp_bind_text(stmt, 1, jid), err);
         if (status == XMP_OK) {

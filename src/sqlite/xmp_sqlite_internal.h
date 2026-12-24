@@ -47,7 +47,7 @@ typedef struct {
 
     sqlite3_stmt *stmt_room_insert;
     sqlite3_stmt *stmt_room_gen_select;
-    sqlite3_stmt *stmt_room_gen_upsert;
+    sqlite3_stmt *stmt_room_gen_insert;
     sqlite3_stmt *stmt_room_owner_insert;
     sqlite3_stmt *stmt_room_select;
     sqlite3_stmt *stmt_room_list_all;

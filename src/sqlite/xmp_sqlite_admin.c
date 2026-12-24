@@ -6,24 +6,19 @@
 #include <string.h>
 
 #define SQL_ADMIN_ORPHAN_LIST                                                  \
-    "WITH RECURSIVE issued(jid, gen, hi) AS (\n"                               \
-    "  SELECT jid, 1, generation FROM room_generations\n"                      \
-    "  UNION ALL\n"                                                            \
-    "  SELECT jid, gen + 1, hi FROM issued WHERE gen < hi\n"                   \
-    ")\n"                                                                      \
-    "SELECT i.jid, i.gen, COUNT(m.seq),\n"                                     \
-    "       (SELECT ts FROM messages WHERE archive = i.jid || '#' || i.gen\n"  \
+    "SELECT g.jid, g.generation, COUNT(m.seq),\n"                              \
+    "       (SELECT ts FROM messages WHERE archive = g.jid || '#' || g.generation\n" \
     "         ORDER BY seq ASC LIMIT 1),\n"                                    \
-    "       (SELECT ts FROM messages WHERE archive = i.jid || '#' || i.gen\n"  \
+    "       (SELECT ts FROM messages WHERE archive = g.jid || '#' || g.generation\n" \
     "         ORDER BY seq DESC LIMIT 1)\n"                                    \
-    "FROM issued i\n"                                                          \
-    "LEFT JOIN rooms r ON r.jid = i.jid\n"                                     \
-    "JOIN messages m ON m.archive = i.jid || '#' || i.gen\n"                   \
-    "WHERE i.gen <> COALESCE(r.generation, 0)\n"                               \
-    "GROUP BY i.jid, i.gen\n"                                                  \
-    "ORDER BY i.jid, i.gen"
+    "FROM room_generations g\n"                                                \
+    "LEFT JOIN rooms r ON r.jid = g.jid\n"                                     \
+    "JOIN messages m ON m.archive = g.jid || '#' || g.generation\n"            \
+    "WHERE g.generation <> COALESCE(r.generation, 0)\n"                        \
+    "GROUP BY g.jid, g.generation\n"                                           \
+    "ORDER BY g.jid, g.generation"
 #define SQL_ADMIN_LEDGER_SELECT                                                \
-    "SELECT generation FROM room_generations WHERE jid = ?1"
+    "SELECT 1 FROM room_generations WHERE jid = ?1 AND generation = ?2 LIMIT 1"
 #define SQL_ADMIN_LIVE_SELECT "SELECT generation FROM rooms WHERE jid = ?1"
 #define SQL_ADMIN_ORPHAN_DELETE "DELETE FROM messages WHERE archive = ?1"
 #define SQL_ADMIN_GRAFT_MOVE                                                   \
@@ -314,21 +309,16 @@ static xmp_status admin_guard_archive(xmp_sqlite_impl *impl,
     sqlite3_stmt *stmt = impl->stmt_admin_ledger_select;
     xmp_stmt_reset(stmt);
     xmp_status status = bind_rc(stmt, xmp_bind_text(stmt, 1, room), err);
+    if (status == XMP_OK) {
+        status =
+            bind_rc(stmt, sqlite3_bind_int64(stmt, 2, generation), err);
+    }
     if (status != XMP_OK) {
         return status;
     }
     int rc = sqlite3_step(stmt);
     if (rc == SQLITE_ROW) {
-        if (sqlite3_column_type(stmt, 0) == SQLITE_NULL) {
-            xmp_stmt_reset(stmt);
-            return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
-        }
-        int64_t hi = sqlite3_column_int64(stmt, 0);
         xmp_stmt_reset(stmt);
-        if (generation > hi) {
-            xmp_err_not_found(err, XMP_NF_ARCHIVE, archive_id);
-            return XMP_NOT_FOUND;
-        }
         return XMP_OK;
     }
     if (rc == SQLITE_DONE) {

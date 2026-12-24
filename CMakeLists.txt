@@ -97,7 +97,8 @@ if(XMP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(test_sqlite_open PRIVATE
-        XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+        XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp"
+        XMP_TEST_MIGRATIONS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src/sqlite/migrations")
     if(NOT WIN32)
         target_link_libraries(test_sqlite_open PRIVATE Threads::Threads)
     endif()

@@ -181,9 +181,10 @@ Opening a path with `xmp_sqlite_open`:
 - **Single process:** an exclusive `<path>.lock` file is held for the lifetime
   of the persistence handle. A second process (or a second open of the same
   file in the same process) fails to open with `XMP_UNAVAILABLE`.
-- **Schema version:** `PRAGMA user_version` is `1`; a database with
-  `user_version` newer than `1` is refused with `XMP_UNAVAILABLE`. A fresh
-  database is initialized from the embedded migration in one transaction.
+- **Schema version:** `PRAGMA user_version` is `2`; a database with
+  `user_version` newer than `2` is refused with `XMP_UNAVAILABLE`. Fresh
+  databases run all embedded migrations in order, each in its own transaction;
+  a version-1 database is upgraded by the generation-ledger migration.
 - **Integrity check:** debug builds (`NDEBUG` not defined) run
   `PRAGMA integrity_check` at open and refuse a database that does not report
   `ok`.
@@ -202,9 +203,10 @@ Opening a path with `xmp_sqlite_open`:
 - **Room archives are generational:** a room's archive id is
   `<room bare JID>#<decimal generation>`. `xmp_room_destroy` and
   `xmp_room_sweep_expired` delete room state only; the generation's message
-  rows and mirror rows survive as **orphans** under the old archive id, and the
-  per-JID generation high-water mark is never reset. A later `xmp_room_claim`
-  starts an empty archive at the next generation. Orphans are listed by
+  rows and mirror rows survive as **orphans** under the old archive id.
+  `room_generations` records one row per issued generation; the per-JID
+  high-water mark is `MAX(generation)` and is never reset, so a later
+  `xmp_room_claim` starts an empty archive at `MAX(generation) + 1`. Orphans are listed by
   `xmp_orphan_list`, deleted with `xmp_orphan_delete`, or reattached to the
   live room with `xmp_room_graft` (which preserves stored timestamps, so a
   grafted archive is ordered by archive order and may be timestamp

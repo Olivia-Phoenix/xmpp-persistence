@@ -26,6 +26,8 @@
 #include <unistd.h>
 #endif
 
+#define XMP_SQLITE_SCHEMA_VERSION 2
+
 xmp_sqlite_txn *xmp_sqlite_tx(xmp_txn *tx)
 {
     if (!tx) {
@@ -669,16 +671,19 @@ static const xmp_sqlite_migration *sqlite_find_migration(const char *name)
     return NULL;
 }
 
-static xmp_status sqlite_run_initial_migration(xmp_sqlite_impl *impl,
-                                               xmp_error *err)
+static xmp_status sqlite_apply_migration(xmp_sqlite_impl *impl,
+                                         const char *name, int version,
+                                         xmp_error *err)
 {
-    const char *name =
-        impl && impl->order_kind == XMP_SQLITE_ORDER_TEXT
-            ? "0001_init_text_order"
-            : "0001_init";
     const xmp_sqlite_migration *migration = sqlite_find_migration(name);
     if (!migration) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    char pragma[48];
+    int written = snprintf(pragma, sizeof(pragma),
+                           "PRAGMA user_version = %d;", version);
+    if (written < 0 || (size_t)written >= sizeof(pragma)) {
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
     }
     xmp_status status =
         xmp_sqlite_exec(impl->write_db, "BEGIN IMMEDIATE;", err);
@@ -687,8 +692,7 @@ static xmp_status sqlite_run_initial_migration(xmp_sqlite_impl *impl,
     }
     status = xmp_sqlite_exec(impl->write_db, migration->sql, err);
     if (status == XMP_OK) {
-        status =
-            xmp_sqlite_exec(impl->write_db, "PRAGMA user_version = 1;", err);
+        status = xmp_sqlite_exec(impl->write_db, pragma, err);
     }
     if (status == XMP_OK) {
         status = xmp_sqlite_exec(impl->write_db, "COMMIT;", err);
@@ -696,6 +700,34 @@ static xmp_status sqlite_run_initial_migration(xmp_sqlite_impl *impl,
     if (status != XMP_OK) {
         (void)sqlite3_exec(impl->write_db, "ROLLBACK;", NULL, NULL, NULL);
         return status;
+    }
+    return XMP_OK;
+}
+
+static xmp_status sqlite_apply_migrations(xmp_sqlite_impl *impl,
+                                          int user_version, xmp_error *err)
+{
+    if (user_version > XMP_SQLITE_SCHEMA_VERSION) {
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    int version = user_version;
+    if (version == 0) {
+        const char *name =
+            impl && impl->order_kind == XMP_SQLITE_ORDER_TEXT
+                ? "0001_init_text_order"
+                : "0001_init";
+        xmp_status status = sqlite_apply_migration(impl, name, 1, err);
+        if (status != XMP_OK) {
+            return status;
+        }
+        version = 1;
+    }
+    if (version == 1) {
+        xmp_status status =
+            sqlite_apply_migration(impl, "0002_generation_ledger", 2, err);
+        if (status != XMP_OK) {
+            return status;
+        }
     }
     return XMP_OK;
 }
@@ -1008,15 +1040,13 @@ xmp_status xmp_sqlite_open_variant(const char *path,
     if (status != XMP_OK) {
         goto fail;
     }
-    if (user_version > 1) {
+    if (user_version > XMP_SQLITE_SCHEMA_VERSION) {
         status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
         goto fail;
     }
-    if (user_version == 0) {
-        status = sqlite_run_initial_migration(impl, err);
-        if (status != XMP_OK) {
-            goto fail;
-        }
+    status = sqlite_apply_migrations(impl, user_version, err);
+    if (status != XMP_OK) {
+        goto fail;
     }
 #ifndef NDEBUG
     status = sqlite_check_integrity(impl->write_db, err);
