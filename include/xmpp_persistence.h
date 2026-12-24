@@ -13,6 +13,7 @@ extern "C" {
 #define XMP_UID_LEN 36
 #define XMP_UID_BUF 37
 #define XMP_MAX_PAGE 1000
+#define XMP_MAX_ROOM_FIELDS 256
 #define XMP_ERROR_ID_MAX 3200
 
 typedef struct xmp_persistence xmp_persistence;

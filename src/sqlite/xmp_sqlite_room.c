@@ -880,6 +880,10 @@ cleanup:
 static xmp_status validate_room_fields(const xmp_room_field *fields,
                                        size_t field_count, xmp_error *err)
 {
+    if (field_count > XMP_MAX_ROOM_FIELDS) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
     if (field_count > 0 && !fields) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;

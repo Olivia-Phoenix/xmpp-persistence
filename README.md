@@ -218,6 +218,9 @@ Opening a path with `xmp_sqlite_open`:
   (`stanza.len > 0`).
 - **Filter ids:** `xmp_page` accepts at most `XMP_MAX_PAGE` (1000) `filter_ids`
   entries; larger queries return `XMP_INVALID_ARGUMENT`.
+- **Room configuration:** `xmp_room_set_config` and `xmp_room_configure` accept
+  at most `XMP_MAX_ROOM_FIELDS` (256) fields; larger sheets return
+  `XMP_INVALID_ARGUMENT`.
 - **Configuration readback:** `xmp_room_get_config` reads a room's stored
   configuration fields ordered by `var`. `FORM_TYPE` is not stored as a
   configuration variable; a missing room is `XMP_NOT_FOUND` (`room`), and an

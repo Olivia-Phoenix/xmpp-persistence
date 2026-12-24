@@ -1400,6 +1400,51 @@ static int test_concurrent_room_claim_creates_once(
     return 0;
 }
 
+static int test_room_set_config_rejects_too_many_fields(
+    const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_room room;
+    xmp_room_fields config;
+    bool created = false;
+    xmp_room_field fields[XMP_MAX_ROOM_FIELDS + 1];
+    char vars[XMP_MAX_ROOM_FIELDS + 1][24];
+
+    for (size_t i = 0; i < XMP_MAX_ROOM_FIELDS + 1; i++) {
+        snprintf(vars[i], sizeof(vars[i]), "field-%03zu", i);
+        fields[i].var = vars[i];
+        fields[i].value = "v";
+    }
+
+    XMP_CHECK(xmp_test_open(b, "room-too-many-fields", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    XMP_CHECK(xmp_room_claim(tx, "r@muc", "owner@x", 100, 500, &room,
+                             &created, &e) == XMP_OK);
+    XMP_CHECK(created);
+    xmp_room_free(&room);
+
+    XMP_CHECK(xmp_room_set_config(tx, "r@muc", fields,
+                                  XMP_MAX_ROOM_FIELDS + 1, &room, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(room_is_zeroed(&room));
+
+    XMP_CHECK(xmp_room_set_config(tx, "r@muc", fields,
+                                  XMP_MAX_ROOM_FIELDS, &room, &e) == XMP_OK);
+    XMP_CHECK(room.state == XMP_ROOM_ACTIVE);
+    xmp_room_free(&room);
+
+    memset(&config, 0xAB, sizeof(config));
+    XMP_CHECK(xmp_room_get_config(tx, "r@muc", &config, &e) == XMP_OK);
+    XMP_CHECK(config.count == XMP_MAX_ROOM_FIELDS);
+    xmp_room_fields_free(&config);
+
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
 int xmp_contract_room(const xmp_test_backend *b)
 {
     if (!b || !b->open) {
@@ -1412,6 +1457,7 @@ int xmp_contract_room(const xmp_test_backend *b)
     failures += test_room_generations_across_destroy_and_sweep(b) != 0;
     failures += test_room_set_config_activates_and_replaces(b) != 0;
     failures += test_room_configure_replaces_active_sheet(b) != 0;
+    failures += test_room_set_config_rejects_too_many_fields(b) != 0;
     failures +=
         test_room_set_config_invalid_fields_leave_room_locked(b) != 0;
     failures +=
