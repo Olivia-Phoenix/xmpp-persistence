@@ -160,6 +160,8 @@ blocked.
 `xmp_room_list` and `xmp_orphan_list` are the callable spellings for the
 operations whose names collide with their result typedefs; the header maps them
 to `xmp_room_list_op` / `xmp_orphan_list_op` through function-like macros.
+Function pointers, symbol bindings and `dlsym` must use the
+`xmp_room_list_op` / `xmp_orphan_list_op` names directly.
 
 ## SQLite adapter guarantees
 
@@ -183,8 +185,9 @@ Opening a path with `xmp_sqlite_open`:
   `ok`.
 - **Transactions:** one serialized write connection (`BEGIN IMMEDIATE`, guarded
   by a mutex) and a per-read-transaction read-only connection with one snapshot
-  (`BEGIN DEFERRED`, `query_only=ON`). Write operations called inside a read
-  transaction return `XMP_INVALID_ARGUMENT` and mutate nothing.
+  (`BEGIN DEFERRED`, `query_only=ON`); the read snapshot is taken on the first
+  read statement, not necessarily at `xmp_read_begin`. Write operations called
+  inside a read transaction return `XMP_INVALID_ARGUMENT` and mutate nothing.
 - **Files:** WAL mode creates `<path>-wal` and `<path>-shm` beside the database
   file; keep them together with `<path>.lock` managed by the library.
 
