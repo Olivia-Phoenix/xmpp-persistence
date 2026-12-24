@@ -120,7 +120,7 @@ static xmp_status acquire_admin_stmt(xmp_sqlite_txn *state,
     *owned = false;
     if (state->is_write) {
         if (!write_stmt) {
-            return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
         xmp_stmt_reset(write_stmt);
         *out = write_stmt;
@@ -155,14 +155,14 @@ static xmp_status dup_text_column(sqlite3_stmt *stmt, int col, bool required,
     *out = NULL;
     if (sqlite3_column_type(stmt, col) == SQLITE_NULL) {
         if (required) {
-            return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
         return XMP_OK;
     }
     const unsigned char *text = sqlite3_column_text(stmt, col);
     int bytes = sqlite3_column_bytes(stmt, col);
     if (bytes < 0 || (!text && bytes != 0)) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     size_t len = (size_t)bytes;
     char *copy = malloc(len + 1);
@@ -196,7 +196,7 @@ static xmp_status format_archive(const char *room, int64_t generation,
     int n = snprintf(buf, size, "%s#%lld", room, (long long)generation);
     if (n < 0 || (size_t)n >= size) {
         free(buf);
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     *out = buf;
     return XMP_OK;
@@ -219,7 +219,7 @@ xmp_status xmp_sqlite_orphan_list(xmp_txn *tx, xmp_orphan_list *out,
     }
     xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
 
     sqlite3_stmt *stmt = NULL;
@@ -270,7 +270,7 @@ xmp_status xmp_sqlite_orphan_list(xmp_txn *tx, xmp_orphan_list *out,
             sqlite3_column_type(stmt, 2) == SQLITE_NULL ||
             sqlite3_column_type(stmt, 3) == SQLITE_NULL ||
             sqlite3_column_type(stmt, 4) == SQLITE_NULL) {
-            status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+            status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
             goto cleanup;
         }
         status = dup_text_column(stmt, 0, true, &item->room, err);
@@ -346,7 +346,7 @@ static xmp_status admin_live_generation(xmp_sqlite_impl *impl,
     if (rc == SQLITE_ROW) {
         if (sqlite3_column_type(stmt, 0) == SQLITE_NULL) {
             xmp_stmt_reset(stmt);
-            return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
         *generation = sqlite3_column_int64(stmt, 0);
         *found = true;
@@ -381,7 +381,7 @@ xmp_status xmp_sqlite_orphan_delete(xmp_txn *tx, const char *room,
         !impl->stmt_admin_ledger_select ||
         !impl->stmt_admin_live_select ||
         !impl->stmt_admin_orphan_delete) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
 
     char *archive = NULL;
@@ -447,7 +447,7 @@ xmp_status xmp_sqlite_room_graft(xmp_txn *tx, const char *room,
         !impl->stmt_admin_live_select ||
         !impl->stmt_admin_graft_move ||
         !impl->stmt_admin_graft_mirrors) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
 
     char *old_archive = NULL;

@@ -303,7 +303,7 @@ static xmp_status acquire_room_stmt(xmp_sqlite_txn *state,
     *owned = false;
     if (state->is_write) {
         if (!write_stmt) {
-            return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
         xmp_stmt_reset(write_stmt);
         *out = write_stmt;
@@ -338,14 +338,14 @@ static xmp_status dup_text_column(sqlite3_stmt *stmt, int col, bool required,
     *out = NULL;
     if (sqlite3_column_type(stmt, col) == SQLITE_NULL) {
         if (required) {
-            return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
         return XMP_OK;
     }
     const unsigned char *text = sqlite3_column_text(stmt, col);
     int bytes = sqlite3_column_bytes(stmt, col);
     if (bytes < 0 || (!text && bytes != 0)) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     size_t len = (size_t)bytes;
     char *copy = malloc(len + 1);
@@ -371,17 +371,17 @@ static xmp_status read_room_row(sqlite3_stmt *stmt, xmp_room *out,
     }
     int64_t generation = sqlite3_column_int64(stmt, 1);
     if (sqlite3_column_type(stmt, 1) == SQLITE_NULL || generation < 1) {
-        status = xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         goto fail;
     }
     if (sqlite3_column_type(stmt, 2) == SQLITE_NULL) {
-        status = xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         goto fail;
     }
     const unsigned char *state_text = sqlite3_column_text(stmt, 2);
     int state_bytes = sqlite3_column_bytes(stmt, 2);
     if (!state_text) {
-        status = xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         goto fail;
     }
     if (state_bytes == 6 && memcmp(state_text, "locked", 6) == 0) {
@@ -389,7 +389,7 @@ static xmp_status read_room_row(sqlite3_stmt *stmt, xmp_room *out,
     } else if (state_bytes == 6 && memcmp(state_text, "active", 6) == 0) {
         out->state = XMP_ROOM_ACTIVE;
     } else {
-        status = xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         goto fail;
     }
     size_t archive_size = strlen(out->jid) + 1 + 20 + 1;
@@ -479,7 +479,7 @@ xmp_status xmp_sqlite_room_exists(xmp_sqlite_txn *tx, const char *jid,
     }
     xmp_sqlite_impl *impl = tx->impl;
     if (!impl) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     sqlite3_stmt *stmt = NULL;
     bool owned = false;
@@ -537,7 +537,7 @@ xmp_status xmp_sqlite_room_claim(xmp_txn *tx, const char *jid,
     if (!impl || state->db != impl->write_db || !impl->stmt_room_insert ||
         !impl->stmt_room_gen_select || !impl->stmt_room_gen_insert ||
         !impl->stmt_room_owner_insert || !impl->stmt_room_select) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
 
     status = xmp_sqlite_sp_begin(state->db, err);
@@ -553,7 +553,7 @@ xmp_status xmp_sqlite_room_claim(xmp_txn *tx, const char *jid,
         if (rc == SQLITE_ROW) {
             int64_t prev = sqlite3_column_int64(stmt, 0);
             if (prev < 0 || prev == INT64_MAX) {
-                status = xmp_sqlite_fail(impl, err, XMP_INVALID_ARGUMENT);
+                status = xmp_sqlite_fail(err, XMP_INVALID_ARGUMENT);
             } else {
                 next = prev + 1;
             }
@@ -637,7 +637,7 @@ xmp_status xmp_sqlite_room_claim(xmp_txn *tx, const char *jid,
     }
     if (!found) {
         xmp_room_free(&local);
-        status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         goto rollback;
     }
     status = xmp_sqlite_sp_commit(state->db, err);
@@ -675,7 +675,7 @@ xmp_status xmp_sqlite_room_get(xmp_txn *tx, const char *jid, xmp_room *out,
     }
     xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     return xmp_sqlite_room_load(impl, state, jid, out, found, err);
 }
@@ -703,7 +703,7 @@ xmp_status xmp_sqlite_room_list(xmp_txn *tx, bool filter_state,
     }
     xmp_sqlite_impl *impl = st->impl;
     if (!impl) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     const char *sql = filter_state ? SQL_ROOM_LIST_STATE : SQL_ROOM_LIST_ALL;
     sqlite3_stmt *write_stmt = NULL;
@@ -797,7 +797,7 @@ xmp_status xmp_sqlite_room_get_config(xmp_txn *tx, const char *jid,
     }
     xmp_sqlite_impl *impl = st->impl;
     if (!impl) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     bool exists = false;
     xmp_status status = xmp_sqlite_room_exists(st, jid, &exists, err);
@@ -920,7 +920,7 @@ static xmp_status fetch_room_state(xmp_sqlite_impl *impl,
     *is_active = false;
     sqlite3_stmt *stmt = impl->stmt_room_state_select;
     if (!stmt) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     xmp_stmt_reset(stmt);
     xmp_status status = bind_rc(stmt, xmp_bind_text(stmt, 1, jid), err);
@@ -932,7 +932,7 @@ static xmp_status fetch_room_state(xmp_sqlite_impl *impl,
         const unsigned char *text = sqlite3_column_text(stmt, 0);
         int bytes = sqlite3_column_bytes(stmt, 0);
         if (!text) {
-            status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+            status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         } else if (bytes == 6 && memcmp(text, "locked", 6) == 0) {
             *found = true;
             *is_active = false;
@@ -940,7 +940,7 @@ static xmp_status fetch_room_state(xmp_sqlite_impl *impl,
             *found = true;
             *is_active = true;
         } else {
-            status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+            status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
     } else if (rc == SQLITE_DONE) {
         status = XMP_OK;
@@ -957,7 +957,7 @@ static xmp_status replace_room_config(xmp_sqlite_impl *impl,
                                       size_t field_count, xmp_error *err)
 {
     if (!impl->stmt_room_config_delete || !impl->stmt_room_config_insert) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     sqlite3_stmt *stmt = impl->stmt_room_config_delete;
     xmp_stmt_reset(stmt);
@@ -1027,7 +1027,7 @@ xmp_status xmp_sqlite_room_set_config(xmp_txn *tx, const char *jid,
         !impl->stmt_room_state_select || !impl->stmt_room_activate ||
         !impl->stmt_room_select || !impl->stmt_room_config_delete ||
         !impl->stmt_room_config_insert) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     bool found = false;
     bool is_active = false;
@@ -1063,7 +1063,7 @@ xmp_status xmp_sqlite_room_set_config(xmp_txn *tx, const char *jid,
     int changes = sqlite3_changes(state->db);
     xmp_stmt_reset(stmt);
     if (changes != 1) {
-        status = xmp_sqlite_fail(impl, err, XMP_WRONG_STATE);
+        status = xmp_sqlite_fail(err, XMP_WRONG_STATE);
         goto rollback;
     }
     status = replace_room_config(impl, state, jid, fields, field_count, err);
@@ -1078,7 +1078,7 @@ xmp_status xmp_sqlite_room_set_config(xmp_txn *tx, const char *jid,
     }
     if (!room_found) {
         xmp_room_free(&local);
-        status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         goto rollback;
     }
     status = xmp_sqlite_sp_commit(state->db, err);
@@ -1120,7 +1120,7 @@ xmp_status xmp_sqlite_room_configure(xmp_txn *tx, const char *jid,
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_state_select || !impl->stmt_room_select ||
         !impl->stmt_room_config_delete || !impl->stmt_room_config_insert) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     bool found = false;
     bool is_active = false;
@@ -1153,7 +1153,7 @@ xmp_status xmp_sqlite_room_configure(xmp_txn *tx, const char *jid,
     }
     if (!room_found) {
         xmp_room_free(&local);
-        status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         goto rollback;
     }
     status = xmp_sqlite_sp_commit(state->db, err);
@@ -1190,7 +1190,7 @@ xmp_status xmp_sqlite_room_set_subject(xmp_txn *tx, const char *jid,
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_subject_select ||
         !impl->stmt_room_subject_update) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     sqlite3_stmt *stmt = impl->stmt_room_subject_select;
     xmp_stmt_reset(stmt);
@@ -1213,7 +1213,7 @@ xmp_status xmp_sqlite_room_set_subject(xmp_txn *tx, const char *jid,
     int old_bytes = sqlite3_column_bytes(stmt, 0);
     if (!old_is_null && !old_text && old_bytes != 0) {
         xmp_stmt_reset(stmt);
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     size_t subject_len = strlen(subject);
     bool differs = old_is_null || old_bytes < 0 || !old_text ||
@@ -1242,7 +1242,7 @@ xmp_status xmp_sqlite_room_set_subject(xmp_txn *tx, const char *jid,
     int changes = sqlite3_changes(state->db);
     xmp_stmt_reset(stmt);
     if (changes != 1) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     *changed = differs;
     return XMP_OK;
@@ -1265,7 +1265,7 @@ xmp_status xmp_sqlite_room_destroy(xmp_txn *tx, const char *jid,
     }
     xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db || !impl->stmt_room_destroy) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     sqlite3_stmt *stmt = impl->stmt_room_destroy;
     xmp_stmt_reset(stmt);
@@ -1303,7 +1303,7 @@ xmp_status xmp_sqlite_room_sweep_expired(xmp_txn *tx, int64_t now,
     xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_expire_list || !impl->stmt_room_expire_delete) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
 
     sqlite3_stmt *stmt = impl->stmt_room_expire_list;
@@ -1524,7 +1524,7 @@ xmp_status xmp_sqlite_room_affiliation(xmp_txn *tx, const char *jid,
     }
     xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     sqlite3_stmt *stmt = NULL;
     bool owned = false;
@@ -1543,7 +1543,7 @@ xmp_status xmp_sqlite_room_affiliation(xmp_txn *tx, const char *jid,
         if (rc == SQLITE_ROW) {
             if (!parse_affiliation(stmt, 0, affiliation)) {
                 *affiliation = XMP_AFF_NONE;
-                status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+                status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
             }
         } else if (rc != SQLITE_DONE) {
             status = xmp_sqlite_map_rc(err, rc);
@@ -1578,7 +1578,7 @@ xmp_status xmp_sqlite_room_set_affiliation(xmp_txn *tx, const char *jid,
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_exists || !impl->stmt_aff_select ||
         !impl->stmt_aff_delete || !impl->stmt_aff_upsert) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     bool exists = false;
     status = xmp_sqlite_room_exists(state, jid, &exists, err);
@@ -1683,7 +1683,7 @@ xmp_status xmp_sqlite_room_list_affiliations(xmp_txn *tx, const char *jid,
     }
     xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     sqlite3_stmt *stmt = NULL;
     bool owned = false;
@@ -1733,7 +1733,7 @@ xmp_status xmp_sqlite_room_list_affiliations(xmp_txn *tx, const char *jid,
         status = dup_text_column(stmt, 0, true, &entry->jid, err);
         if (status == XMP_OK) {
             if (!parse_affiliation(stmt, 1, &entry->affiliation)) {
-                status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+                status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
             } else {
                 status = dup_text_column(stmt, 2, false,
                                          &entry->reserved_nick, err);
@@ -1776,7 +1776,7 @@ xmp_status xmp_sqlite_room_role(xmp_txn *tx, const char *jid,
     }
     xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     sqlite3_stmt *stmt = NULL;
     bool owned = false;
@@ -1795,7 +1795,7 @@ xmp_status xmp_sqlite_room_role(xmp_txn *tx, const char *jid,
         if (rc == SQLITE_ROW) {
             if (!parse_role(stmt, 0, role)) {
                 *role = XMP_ROLE_NONE;
-                status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+                status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
             }
         } else if (rc != SQLITE_DONE) {
             status = xmp_sqlite_map_rc(err, rc);
@@ -1826,7 +1826,7 @@ xmp_status xmp_sqlite_room_set_role(xmp_txn *tx, const char *jid,
     if (!impl || state->db != impl->write_db ||
         !impl->stmt_room_exists || !impl->stmt_role_delete ||
         !impl->stmt_role_upsert) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     bool exists = false;
     status = xmp_sqlite_room_exists(state, jid, &exists, err);
@@ -1877,7 +1877,7 @@ xmp_status xmp_sqlite_room_list_roles(xmp_txn *tx, const char *jid,
     }
     xmp_sqlite_impl *impl = state->impl;
     if (!impl) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     sqlite3_stmt *stmt = NULL;
     bool owned = false;
@@ -1926,7 +1926,7 @@ xmp_status xmp_sqlite_room_list_roles(xmp_txn *tx, const char *jid,
         memset(entry, 0, sizeof(*entry));
         status = dup_text_column(stmt, 0, true, &entry->jid, err);
         if (status == XMP_OK && !parse_role(stmt, 1, &entry->role)) {
-            status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+            status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
         if (status != XMP_OK) {
             free(entry->jid);

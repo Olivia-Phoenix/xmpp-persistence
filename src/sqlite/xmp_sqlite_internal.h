@@ -95,8 +95,7 @@ xmp_status xmp_sqlite_open_variant(const char *path,
 xmp_sqlite_txn *xmp_sqlite_tx(xmp_txn *tx);
 xmp_status xmp_sqlite_map_rc(xmp_error *err, int rc);
 xmp_status xmp_sqlite_exec(sqlite3 *db, const char *sql, xmp_error *err);
-xmp_status xmp_sqlite_fail(xmp_sqlite_impl *impl, xmp_error *err,
-                           xmp_status code);
+xmp_status xmp_sqlite_fail(xmp_error *err, xmp_status code);
 xmp_status xmp_sqlite_require_write(xmp_txn *tx, xmp_sqlite_txn **state,
                                     xmp_error *err);
 int xmp_bind_text(sqlite3_stmt *stmt, int idx, const char *s);
@@ -106,9 +105,6 @@ void xmp_stmt_reset(sqlite3_stmt *stmt);
 int xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
                           const xmp_order_key *key,
                           xmp_sqlite_order_kind kind);
-int xmp_sqlite_bind_order_or_null(sqlite3_stmt *st, int idx, bool has,
-                                  const xmp_order_key *key,
-                                  xmp_sqlite_order_kind kind);
 void xmp_sqlite_column_order(sqlite3_stmt *st, int col,
                              xmp_sqlite_order_kind kind, xmp_order_key *out);
 xmp_status xmp_sqlite_alloc_order(xmp_sqlite_impl *impl, xmp_order_key *out,

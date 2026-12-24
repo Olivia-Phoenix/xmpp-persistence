@@ -55,10 +55,8 @@ xmp_status xmp_sqlite_exec(sqlite3 *db, const char *sql, xmp_error *err)
     return xmp_sqlite_map_rc(err, rc);
 }
 
-xmp_status xmp_sqlite_fail(xmp_sqlite_impl *impl, xmp_error *err,
-                           xmp_status code)
+xmp_status xmp_sqlite_fail(xmp_error *err, xmp_status code)
 {
-    (void)impl;
     xmp_err_set(err, code);
     return code;
 }
@@ -66,7 +64,7 @@ xmp_status xmp_sqlite_fail(xmp_sqlite_impl *impl, xmp_error *err,
 xmp_status xmp_sqlite_sp_begin(sqlite3 *db, xmp_error *err)
 {
     if (!db) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     return xmp_sqlite_exec(db, "SAVEPOINT xmp_op;", err);
 }
@@ -74,7 +72,7 @@ xmp_status xmp_sqlite_sp_begin(sqlite3 *db, xmp_error *err)
 xmp_status xmp_sqlite_sp_commit(sqlite3 *db, xmp_error *err)
 {
     if (!db) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     return xmp_sqlite_exec(db, "RELEASE SAVEPOINT xmp_op;", err);
 }
@@ -158,19 +156,6 @@ int xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
     return sqlite3_bind_int64(st, idx, key->integer);
 }
 
-int xmp_sqlite_bind_order_or_null(sqlite3_stmt *st, int idx, bool has,
-                                  const xmp_order_key *key,
-                                  xmp_sqlite_order_kind kind)
-{
-    if (!st) {
-        return SQLITE_MISUSE;
-    }
-    if (!has || !key) {
-        return sqlite3_bind_null(st, idx);
-    }
-    return xmp_sqlite_bind_order(st, idx, key, kind);
-}
-
 void xmp_sqlite_column_order(sqlite3_stmt *st, int col,
                              xmp_sqlite_order_kind kind, xmp_order_key *out)
 {
@@ -211,7 +196,7 @@ xmp_status xmp_sqlite_alloc_order(xmp_sqlite_impl *impl, xmp_order_key *out,
         return XMP_OK;
     }
     if (impl->order_kind != XMP_SQLITE_ORDER_TEXT) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     sqlite3_stmt *stmt = NULL;
     int rc = sqlite3_prepare_v2(
@@ -231,7 +216,7 @@ xmp_status xmp_sqlite_alloc_order(xmp_sqlite_impl *impl, xmp_order_key *out,
     int written = snprintf(out->text, sizeof(out->text), "%020lld",
                            (long long)next_seq);
     if (written < 0 || (size_t)written >= sizeof(out->text)) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     return xmp_sqlite_exec(
         impl->write_db,
@@ -264,7 +249,7 @@ static xmp_status sqlite_wide_from_utf8(const char *s, wchar_t **out,
     *out = NULL;
     int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
     if (len <= 0) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     wchar_t *wide = malloc((size_t)len * sizeof(*wide));
     if (!wide) {
@@ -274,7 +259,7 @@ static xmp_status sqlite_wide_from_utf8(const char *s, wchar_t **out,
     if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, wide, len) <=
         0) {
         free(wide);
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     *out = wide;
     return XMP_OK;
@@ -286,7 +271,7 @@ static xmp_status sqlite_utf8_from_wide(const wchar_t *wide, char **out,
     *out = NULL;
     int len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
     if (len <= 0) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     char *utf8 = malloc((size_t)len);
     if (!utf8) {
@@ -295,7 +280,7 @@ static xmp_status sqlite_utf8_from_wide(const wchar_t *wide, char **out,
     }
     if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, len, NULL, NULL) <= 0) {
         free(utf8);
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     *out = utf8;
     return XMP_OK;
@@ -308,7 +293,7 @@ static xmp_status sqlite_final_path_wide(HANDLE handle, wchar_t **out,
     DWORD needed = GetFinalPathNameByHandleW(
         handle, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     if (needed == 0) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     DWORD cap = needed + 1;
     wchar_t *buf = malloc((size_t)cap * sizeof(*buf));
@@ -320,7 +305,7 @@ static xmp_status sqlite_final_path_wide(HANDLE handle, wchar_t **out,
         handle, buf, cap, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
     if (written == 0 || written >= cap) {
         free(buf);
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     *out = buf;
     return XMP_OK;
@@ -332,7 +317,7 @@ static xmp_status sqlite_full_path_wide(const wchar_t *path, wchar_t **out,
     *out = NULL;
     DWORD needed = GetFullPathNameW(path, 0, NULL, NULL);
     if (needed == 0) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     DWORD cap = needed + 1;
     wchar_t *buf = malloc((size_t)cap * sizeof(*buf));
@@ -343,7 +328,7 @@ static xmp_status sqlite_full_path_wide(const wchar_t *path, wchar_t **out,
     DWORD written = GetFullPathNameW(path, cap, buf, NULL);
     if (written == 0 || written >= cap) {
         free(buf);
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     *out = buf;
     return XMP_OK;
@@ -384,7 +369,7 @@ static xmp_status sqlite_canonical_lock_path(const char *path, char **out,
         }
         if (!slash || slash[1] == L'\0') {
             free(full);
-            return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
         size_t parent_len = (size_t)(slash - full);
         if (parent_len == 0) {
@@ -409,7 +394,7 @@ static xmp_status sqlite_canonical_lock_path(const char *path, char **out,
         free(parent);
         if (dir == INVALID_HANDLE_VALUE) {
             free(full);
-            return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
         wchar_t *parent_canon = NULL;
         status = sqlite_final_path_wide(dir, &parent_canon, err);
@@ -472,7 +457,7 @@ static xmp_status sqlite_canonical_lock_path(const char *path, char **out,
     const char *slash = strrchr(path, '/');
     const char *base = slash ? slash + 1 : path;
     if (base[0] == '\0') {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     char *parent_arg = NULL;
     const char *parent = ".";
@@ -494,7 +479,7 @@ static xmp_status sqlite_canonical_lock_path(const char *path, char **out,
     char *parent_real = realpath(parent, NULL);
     free(parent_arg);
     if (!parent_real) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     size_t plen = strlen(parent_real);
     size_t blen = strlen(base);
@@ -511,7 +496,7 @@ static xmp_status sqlite_canonical_lock_path(const char *path, char **out,
     free(parent_real);
     if (written < 0 || (size_t)written >= size) {
         free(lock);
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     *out = lock;
     return XMP_OK;
@@ -525,7 +510,7 @@ static xmp_status sqlite_acquire_lock(xmp_sqlite_impl *impl,
     int wide_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, lock_path,
                                        -1, NULL, 0);
     if (wide_len <= 0) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     wchar_t *wide_path = malloc((size_t)wide_len * sizeof(*wide_path));
     if (!wide_path) {
@@ -536,14 +521,14 @@ static xmp_status sqlite_acquire_lock(xmp_sqlite_impl *impl,
                                         lock_path, -1, wide_path, wide_len);
     if (converted <= 0) {
         free(wide_path);
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     HANDLE handle = CreateFileW(wide_path, GENERIC_READ | GENERIC_WRITE, 0,
                                 NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL,
                                 NULL);
     free(wide_path);
     if (handle == INVALID_HANDLE_VALUE) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     impl->lock_handle = handle;
     return XMP_OK;
@@ -554,18 +539,18 @@ static xmp_status sqlite_acquire_lock(xmp_sqlite_impl *impl,
     int fd = open(lock_path, O_CREAT | O_RDWR, 0644);
 #endif
     if (fd < 0) {
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
 #ifndef O_CLOEXEC
     int fd_flags = fcntl(fd, F_GETFD);
     if (fd_flags < 0 || fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) != 0) {
         close(fd);
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
 #endif
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         close(fd);
-        return xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     impl->lock_fd = fd;
     return XMP_OK;
@@ -584,7 +569,7 @@ static xmp_status sqlite_enable_wal(sqlite3 *db, xmp_error *err)
     rc = sqlite3_step(stmt);
     if (rc != SQLITE_ROW) {
         sqlite3_finalize(stmt);
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     const unsigned char *text = sqlite3_column_text(stmt, 0);
     static const char wal[] = "wal";
@@ -603,7 +588,7 @@ static xmp_status sqlite_enable_wal(sqlite3 *db, xmp_error *err)
     }
     sqlite3_finalize(stmt);
     if (!is_wal) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     return XMP_OK;
 }
@@ -653,7 +638,7 @@ static xmp_status sqlite_check_integrity(sqlite3 *db, xmp_error *err)
     }
     sqlite3_finalize(stmt);
     if (rows != 1 || !first_ok) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     return XMP_OK;
 }
@@ -677,13 +662,13 @@ static xmp_status sqlite_apply_migration(xmp_sqlite_impl *impl,
 {
     const xmp_sqlite_migration *migration = sqlite_find_migration(name);
     if (!migration) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     char pragma[48];
     int written = snprintf(pragma, sizeof(pragma),
                            "PRAGMA user_version = %d;", version);
     if (written < 0 || (size_t)written >= sizeof(pragma)) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     xmp_status status =
         xmp_sqlite_exec(impl->write_db, "BEGIN IMMEDIATE;", err);
@@ -708,7 +693,7 @@ static xmp_status sqlite_apply_migrations(xmp_sqlite_impl *impl,
                                           int user_version, xmp_error *err)
 {
     if (user_version > XMP_SQLITE_SCHEMA_VERSION) {
-        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     int version = user_version;
     if (version == 0) {
@@ -990,7 +975,6 @@ xmp_status xmp_sqlite_open_variant(const char *path,
 
     xmp_status status = XMP_UNAVAILABLE;
     char *lock_path = NULL;
-    bool mutex_ready = false;
 
     impl->path = xmp_strdup(path);
     if (!impl->path) {
@@ -1041,7 +1025,7 @@ xmp_status xmp_sqlite_open_variant(const char *path,
         goto fail;
     }
     if (user_version > XMP_SQLITE_SCHEMA_VERSION) {
-        status = xmp_sqlite_fail(impl, err, XMP_UNAVAILABLE);
+        status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         goto fail;
     }
     status = sqlite_apply_migrations(impl, user_version, err);
@@ -1070,7 +1054,6 @@ xmp_status xmp_sqlite_open_variant(const char *path,
     xmp_mutex_init(&impl->mutex);
     xmp_mutex_init(&impl->ref_mutex);
     impl->refs = 1;
-    mutex_ready = true;
 
     p->ops = &xmp_sqlite_backend_ops;
     p->impl = impl;
@@ -1080,9 +1063,6 @@ xmp_status xmp_sqlite_open_variant(const char *path,
 
 fail:
     free(lock_path);
-    if (mutex_ready) {
-        xmp_mutex_destroy(&impl->mutex);
-    }
     xmp_sqlite_finalize_archive(impl);
     xmp_sqlite_finalize_room(impl);
     xmp_sqlite_finalize_admin(impl);
