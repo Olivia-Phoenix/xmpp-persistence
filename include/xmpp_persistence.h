@@ -245,6 +245,9 @@ typedef struct {
 
 void xmp_graft_result_free(xmp_graft_result *result);
 
+/* xmp_close releases the caller's handle reference. An open transaction keeps
+ * the backend and process lock alive until it is committed or rolled back;
+ * the transaction remains usable after xmp_close. */
 void xmp_close(xmp_persistence *p);
 xmp_status xmp_read_begin(xmp_persistence *p, xmp_txn **out, xmp_error *err);
 xmp_status xmp_write_begin(xmp_persistence *p, xmp_txn **out, xmp_error *err);

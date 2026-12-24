@@ -259,8 +259,8 @@ id `<room>#<generation>` itself, and nothing parses one back.
 ```
 orphan_list(tx) -> list[OrphanArchive]
     Read-only. Every room archive that is not the live room's and still holds at least one row:
-    an issued generation (1..high-water of room_generations) of some room, excluding the live
-    room's own generation, that has messages. Sorted by (room, generation). An archive emptied by
+    an issued generation row in room_generations for some room, excluding the live room's own
+    generation, that has messages. Sorted by (room, generation). An archive emptied by
     orphan_delete, or moved by room_graft, no longer appears; its ledger row remains.
 
 orphan_delete(tx, room: BareJid, generation: int) -> int
@@ -346,7 +346,7 @@ PRAGMA journal_mode = WAL;          -- one writer, repeated readers
 PRAGMA foreign_keys = ON;           -- must be set per connection; needed for CASCADE
 PRAGMA synchronous = NORMAL;        -- durable across process crash; see 8.1 for power-loss note
 PRAGMA busy_timeout = 5000;
-PRAGMA user_version = 1;            -- migration version
+PRAGMA user_version = 2;            -- migration version
 ```
 
 ### 5.1 Messages
@@ -442,11 +442,11 @@ CREATE TABLE room_roles (
 
 ### 5.3 Migrations
 
-`PRAGMA user_version` holds the schema version. Migration N runs inside one write transaction, then sets `user_version`. On open: if `user_version` > the code's highest known version, refuse to start (downgrade would corrupt assumptions). Every migration file is append-only; never edit a shipped one.
+`PRAGMA user_version` holds the schema version. Migration N runs inside one write transaction, then sets `user_version`. On open: if `user_version` is negative or greater than the code's highest known version, refuse to start (a corrupt header or a downgrade would corrupt assumptions). Every migration file is append-only; never edit a shipped one.
 
 The schema in this document is unreleased: `0001_init.sql` is still being written and absorbs D13, D19 and D23 directly. No migration is specified for the pre-D19/D23 draft shapes. If a development database of that shape exists, it has no production meaning — recreate it. (A future migration that had to introduce generations retroactively could not tell an orphaned room archive from a user archive by string alone, which is one more reason to ship the generation column from the first release.)
 
-Schema version 2 (`0002_generation_ledger.sql`) replaces the single high-water row per JID in `room_generations` with one row per issued generation `(jid, generation)`, backfilling `1..high-water` for existing rooms. `PRAGMA user_version` is `2`; a newer version is refused on open.
+Schema version 2 (`0002_generation_ledger.sql`) replaces the single high-water row per JID in `room_generations` with one row per issued generation `(jid, generation)`, backfilling `1..high-water` for existing rooms. `PRAGMA user_version` is `2`; a negative or newer version is refused on open.
 
 ---
 
@@ -720,9 +720,9 @@ Both statements run in the caller's one write transaction.
 
 **8.3 Busy handling.** `busy_timeout` covers lock waits; a `SQLITE_BUSY` that escapes is `Unavailable`, never a silent retry loop.
 
-**8.4 Statements.** Prepared once at open. No string interpolation of values. The `IN (...)` list in `page` is the only variable-length SQL; build placeholders programmatically. `orphan_list`'s recursive CTE is the only recursive statement (SQLite ≥ 3.8.3) and returns no rows on an empty ledger.
+**8.4 Statements.** No string interpolation of values. The `IN (...)` list in `page` is the only variable-length SQL; build placeholders programmatically. Write-path statements are prepared once at open; read transactions prepare their statements as needed. No statement is recursive; `orphan_list` reads issued generations directly from `room_generations` and returns no rows on an empty ledger.
 
-**8.5 File hygiene.** `PRAGMA integrity_check` at open in debug builds; refuse if `user_version` is newer than known; refuse if a second process owns the file.
+**8.5 File hygiene.** `PRAGMA integrity_check` at open in debug builds; refuse if `user_version` is negative or newer than known; refuse if a second process owns the file.
 
 ---
 

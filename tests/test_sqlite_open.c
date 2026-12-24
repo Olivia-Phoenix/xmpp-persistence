@@ -695,7 +695,9 @@ static int test_upgrade_v1_generation_ledger(void)
     xmp_error e;
     xmp_orphan_list list;
     xmp_room room;
+    xmp_archive_bounds bounds;
     bool created = false;
+    bool has_bounds = true;
     int64_t deleted = -1;
 
     XMP_CHECK(xmp_test_db_path(&db, "upgrade-v1-ledger") == 0);
@@ -727,6 +729,10 @@ static int test_upgrade_v1_generation_ledger(void)
     xmp_orphan_list_free(&list);
 
     XMP_CHECK(xmp_orphan_delete(tx, "r@muc", 4, &deleted, &e) == XMP_NOT_FOUND);
+    XMP_CHECK(xmp_orphan_delete(tx, "r@muc", 2, &deleted, &e) == XMP_OK);
+    XMP_CHECK(deleted == 1);
+    XMP_CHECK(xmp_bounds(tx, "r@muc#2", &bounds, &has_bounds, &e) == XMP_OK);
+    XMP_CHECK(!has_bounds && bounds.first_uid[0] == '\0');
     XMP_CHECK(xmp_room_claim(tx, "r@muc", "owner@x", 200, 50, &room,
                              &created, &e) == XMP_OK);
     XMP_CHECK(created && room.archive != NULL &&
@@ -750,6 +756,27 @@ static int test_upgrade_v1_generation_ledger(void)
     sqlite3_finalize(stmt);
     sqlite3_close(raw);
 
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
+static int test_open_refuses_negative_schema_version(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = (xmp_persistence *)1;
+    xmp_error e;
+
+    XMP_CHECK(xmp_test_db_path(&db, "open-negative-version") == 0);
+    sqlite3 *raw = NULL;
+    XMP_CHECK(sqlite3_open_v2(db.path, &raw,
+                              SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+                              NULL) == SQLITE_OK);
+    XMP_CHECK(raw_exec_migration_file(raw, "0001_init.sql") == 0);
+    XMP_CHECK(raw_exec(raw, "PRAGMA user_version=-1;") == 0);
+    sqlite3_close(raw);
+
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_UNAVAILABLE);
+    XMP_CHECK(p == NULL && e.code == XMP_UNAVAILABLE);
     xmp_test_db_cleanup(&db);
     return 0;
 }
@@ -810,6 +837,7 @@ int main(void)
     failures += test_open_creates_schema_v1() != 0;
     failures += test_open_refuses_newer_schema() != 0;
     failures += test_upgrade_v1_generation_ledger() != 0;
+    failures += test_open_refuses_negative_schema_version() != 0;
     failures += test_open_rejects_second_handle() != 0;
     failures += test_transaction_lifecycle() != 0;
     failures += test_open_invalid_path() != 0;

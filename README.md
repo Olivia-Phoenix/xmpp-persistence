@@ -161,6 +161,10 @@ blocked.
 also consumes it when it returns an error (it rolls back first), so never call
 `xmp_rollback` on the same pointer after a failed commit.
 
+`xmp_close` releases the handle, but an open transaction keeps the backend and
+process lock alive until it is committed or rolled back; the transaction remains
+usable after the handle is closed.
+
 `xmp_room_list` and `xmp_orphan_list` are the callable spellings for the
 operations whose names collide with their result typedefs; the header maps them
 to `xmp_room_list_op` / `xmp_orphan_list_op` through function-like macros.
@@ -178,13 +182,16 @@ Opening a path with `xmp_sqlite_open`:
 - **Busy handling:** `busy_timeout=5000` on every connection. A `SQLITE_BUSY`
   that escapes the timeout maps to `XMP_UNAVAILABLE`; there is no retry loop
   beyond SQLite's timeout.
-- **Single process:** an exclusive `<path>.lock` file is held for the lifetime
+- **Single process:** an exclusive lock file derived from the canonical
+  database path (resolving relative paths and symlinks) is held for the lifetime
   of the persistence handle. A second process (or a second open of the same
-  file in the same process) fails to open with `XMP_UNAVAILABLE`.
+  file in the same process) fails to open with `XMP_UNAVAILABLE`; a dangling
+  symlink path is refused with `XMP_UNAVAILABLE`.
 - **Schema version:** `PRAGMA user_version` is `2`; a database with
-  `user_version` newer than `2` is refused with `XMP_UNAVAILABLE`. Fresh
-  databases run all embedded migrations in order, each in its own transaction;
-  a version-1 database is upgraded by the generation-ledger migration.
+  `user_version` newer than `2` or negative is refused with `XMP_UNAVAILABLE`.
+  Fresh databases run all embedded migrations in order, each in its own
+  transaction; a version-1 database is upgraded by the generation-ledger
+  migration.
 - **Integrity check:** debug builds (`NDEBUG` not defined) run
   `PRAGMA integrity_check` at open and refuse a database that does not report
   `ok`.
@@ -195,7 +202,8 @@ Opening a path with `xmp_sqlite_open`:
   necessarily at `xmp_read_begin`. Write operations called inside a read
   transaction return `XMP_INVALID_ARGUMENT` and mutate nothing.
 - **Files:** WAL mode creates `<path>-wal` and `<path>-shm` beside the database
-  file; keep them together with `<path>.lock` managed by the library.
+  file; keep them together with the library-managed lock file beside the
+  canonical database path (`<canonical-path>.lock`).
 
 ## Limits and behavior notes
 

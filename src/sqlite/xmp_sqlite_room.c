@@ -820,12 +820,10 @@ static xmp_status validate_room_fields(const xmp_room_field *fields,
     return XMP_OK;
 }
 
-static xmp_status fetch_room_state(xmp_sqlite_impl *impl,
-                                   xmp_sqlite_txn *state, const char *jid,
+static xmp_status fetch_room_state(xmp_sqlite_impl *impl, const char *jid,
                                    bool *found, bool *is_active,
                                    xmp_error *err)
 {
-    (void)state;
     *found = false;
     *is_active = false;
     sqlite3_stmt *stmt = impl->stmt_room_state_select;
@@ -862,7 +860,7 @@ static xmp_status fetch_room_state(xmp_sqlite_impl *impl,
 }
 
 static xmp_status replace_room_config(xmp_sqlite_impl *impl,
-                                      xmp_sqlite_txn *state, const char *jid,
+                                      const char *jid,
                                       const xmp_room_field *fields,
                                       size_t field_count, xmp_error *err)
 {
@@ -907,7 +905,6 @@ static xmp_status replace_room_config(xmp_sqlite_impl *impl,
         }
         xmp_stmt_reset(stmt);
     }
-    (void)state;
     return XMP_OK;
 }
 
@@ -941,7 +938,7 @@ xmp_status xmp_sqlite_room_set_config(xmp_txn *tx, const char *jid,
     }
     bool found = false;
     bool is_active = false;
-    status = fetch_room_state(impl, state, jid, &found, &is_active, err);
+    status = fetch_room_state(impl, jid, &found, &is_active, err);
     if (status != XMP_OK) {
         return status;
     }
@@ -976,7 +973,7 @@ xmp_status xmp_sqlite_room_set_config(xmp_txn *tx, const char *jid,
         status = xmp_sqlite_fail(err, XMP_WRONG_STATE);
         goto rollback;
     }
-    status = replace_room_config(impl, state, jid, fields, field_count, err);
+    status = replace_room_config(impl, jid, fields, field_count, err);
     if (status != XMP_OK) {
         goto rollback;
     }
@@ -1034,7 +1031,7 @@ xmp_status xmp_sqlite_room_configure(xmp_txn *tx, const char *jid,
     }
     bool found = false;
     bool is_active = false;
-    status = fetch_room_state(impl, state, jid, &found, &is_active, err);
+    status = fetch_room_state(impl, jid, &found, &is_active, err);
     if (status != XMP_OK) {
         return status;
     }
@@ -1051,7 +1048,7 @@ xmp_status xmp_sqlite_room_configure(xmp_txn *tx, const char *jid,
     if (status != XMP_OK) {
         return status;
     }
-    status = replace_room_config(impl, state, jid, fields, field_count, err);
+    status = replace_room_config(impl, jid, fields, field_count, err);
     if (status != XMP_OK) {
         goto rollback;
     }

@@ -797,7 +797,7 @@ static xmp_status sqlite_apply_migration(xmp_sqlite_impl *impl,
 static xmp_status sqlite_apply_migrations(xmp_sqlite_impl *impl,
                                           int user_version, xmp_error *err)
 {
-    if (user_version > XMP_SQLITE_SCHEMA_VERSION) {
+    if (user_version < 0 || user_version > XMP_SQLITE_SCHEMA_VERSION) {
         return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     int version = user_version;
