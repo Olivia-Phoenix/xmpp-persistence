@@ -18,6 +18,7 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include <wchar.h>
 #include <windows.h>
 #else
 #include <fcntl.h>
@@ -251,6 +252,267 @@ static void sqlite_release_lock(xmp_sqlite_impl *impl)
         close(impl->lock_fd);
         impl->lock_fd = -1;
     }
+#endif
+}
+
+#ifdef _WIN32
+static xmp_status sqlite_wide_from_utf8(const char *s, wchar_t **out,
+                                        xmp_error *err)
+{
+    *out = NULL;
+    int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+    if (len <= 0) {
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    wchar_t *wide = malloc((size_t)len * sizeof(*wide));
+    if (!wide) {
+        xmp_err_no_memory(err);
+        return XMP_NO_MEMORY;
+    }
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, wide, len) <=
+        0) {
+        free(wide);
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    *out = wide;
+    return XMP_OK;
+}
+
+static xmp_status sqlite_utf8_from_wide(const wchar_t *wide, char **out,
+                                        xmp_error *err)
+{
+    *out = NULL;
+    int len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+    if (len <= 0) {
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    char *utf8 = malloc((size_t)len);
+    if (!utf8) {
+        xmp_err_no_memory(err);
+        return XMP_NO_MEMORY;
+    }
+    if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, len, NULL, NULL) <= 0) {
+        free(utf8);
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    *out = utf8;
+    return XMP_OK;
+}
+
+static xmp_status sqlite_final_path_wide(HANDLE handle, wchar_t **out,
+                                         xmp_error *err)
+{
+    *out = NULL;
+    DWORD needed = GetFinalPathNameByHandleW(
+        handle, NULL, 0, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (needed == 0) {
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    DWORD cap = needed + 1;
+    wchar_t *buf = malloc((size_t)cap * sizeof(*buf));
+    if (!buf) {
+        xmp_err_no_memory(err);
+        return XMP_NO_MEMORY;
+    }
+    DWORD written = GetFinalPathNameByHandleW(
+        handle, buf, cap, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (written == 0 || written >= cap) {
+        free(buf);
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    *out = buf;
+    return XMP_OK;
+}
+
+static xmp_status sqlite_full_path_wide(const wchar_t *path, wchar_t **out,
+                                        xmp_error *err)
+{
+    *out = NULL;
+    DWORD needed = GetFullPathNameW(path, 0, NULL, NULL);
+    if (needed == 0) {
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    DWORD cap = needed + 1;
+    wchar_t *buf = malloc((size_t)cap * sizeof(*buf));
+    if (!buf) {
+        xmp_err_no_memory(err);
+        return XMP_NO_MEMORY;
+    }
+    DWORD written = GetFullPathNameW(path, cap, buf, NULL);
+    if (written == 0 || written >= cap) {
+        free(buf);
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    *out = buf;
+    return XMP_OK;
+}
+#endif
+
+static xmp_status sqlite_canonical_lock_path(const char *path, char **out,
+                                             xmp_error *err)
+{
+    *out = NULL;
+#ifdef _WIN32
+    wchar_t *wide_path = NULL;
+    xmp_status status = sqlite_wide_from_utf8(path, &wide_path, err);
+    if (status != XMP_OK) {
+        return status;
+    }
+    wchar_t *canonical = NULL;
+    HANDLE handle = CreateFileW(
+        wide_path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (handle != INVALID_HANDLE_VALUE) {
+        status = sqlite_final_path_wide(handle, &canonical, err);
+        CloseHandle(handle);
+        if (status != XMP_OK) {
+            free(wide_path);
+            return status;
+        }
+    } else {
+        wchar_t *full = NULL;
+        status = sqlite_full_path_wide(wide_path, &full, err);
+        free(wide_path);
+        if (status != XMP_OK) {
+            return status;
+        }
+        wchar_t *slash = wcsrchr(full, L'\\');
+        if (!slash) {
+            slash = wcsrchr(full, L'/');
+        }
+        if (!slash || slash[1] == L'\0') {
+            free(full);
+            return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        }
+        size_t parent_len = (size_t)(slash - full);
+        if (parent_len == 0) {
+            parent_len = 1;
+        }
+        wchar_t *parent = malloc((parent_len + 2) * sizeof(*parent));
+        if (!parent) {
+            free(full);
+            xmp_err_no_memory(err);
+            return XMP_NO_MEMORY;
+        }
+        memcpy(parent, full, parent_len * sizeof(*parent));
+        parent[parent_len] = L'\0';
+        if (parent_len == 2 && parent[1] == L':') {
+            parent[2] = L'\\';
+            parent[3] = L'\0';
+        }
+        const wchar_t *base = slash + 1;
+        HANDLE dir = CreateFileW(
+            parent, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        free(parent);
+        if (dir == INVALID_HANDLE_VALUE) {
+            free(full);
+            return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+        }
+        wchar_t *parent_canon = NULL;
+        status = sqlite_final_path_wide(dir, &parent_canon, err);
+        CloseHandle(dir);
+        if (status != XMP_OK) {
+            free(full);
+            return status;
+        }
+        size_t p_len = wcslen(parent_canon);
+        size_t b_len = wcslen(base);
+        bool need_sep = p_len > 0 && parent_canon[p_len - 1] != L'\\' &&
+                        parent_canon[p_len - 1] != L'/';
+        size_t total = p_len + (need_sep ? 1 : 0) + b_len;
+        canonical = malloc((total + 1) * sizeof(*canonical));
+        if (!canonical) {
+            free(parent_canon);
+            free(full);
+            xmp_err_no_memory(err);
+            return XMP_NO_MEMORY;
+        }
+        memcpy(canonical, parent_canon, p_len * sizeof(*canonical));
+        size_t pos = p_len;
+        if (need_sep) {
+            canonical[pos++] = L'\\';
+        }
+        memcpy(canonical + pos, base, b_len * sizeof(*canonical));
+        canonical[pos + b_len] = L'\0';
+        free(parent_canon);
+        free(full);
+    }
+    size_t clen = wcslen(canonical);
+    wchar_t *lock_wide = malloc((clen + 6) * sizeof(*lock_wide));
+    if (!lock_wide) {
+        free(canonical);
+        xmp_err_no_memory(err);
+        return XMP_NO_MEMORY;
+    }
+    memcpy(lock_wide, canonical, clen * sizeof(*lock_wide));
+    memcpy(lock_wide + clen, L".lock", 6 * sizeof(*lock_wide));
+    free(canonical);
+    status = sqlite_utf8_from_wide(lock_wide, out, err);
+    free(lock_wide);
+    return status;
+#else
+    char *canonical = realpath(path, NULL);
+    if (canonical) {
+        size_t clen = strlen(canonical);
+        char *lock = malloc(clen + 6);
+        if (!lock) {
+            free(canonical);
+            xmp_err_no_memory(err);
+            return XMP_NO_MEMORY;
+        }
+        memcpy(lock, canonical, clen);
+        memcpy(lock + clen, ".lock", 6);
+        free(canonical);
+        *out = lock;
+        return XMP_OK;
+    }
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? slash + 1 : path;
+    if (base[0] == '\0') {
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    char *parent_arg = NULL;
+    const char *parent = ".";
+    if (slash) {
+        size_t dir_len = (size_t)(slash - path);
+        if (dir_len == 0) {
+            parent = "/";
+        } else {
+            parent_arg = malloc(dir_len + 1);
+            if (!parent_arg) {
+                xmp_err_no_memory(err);
+                return XMP_NO_MEMORY;
+            }
+            memcpy(parent_arg, path, dir_len);
+            parent_arg[dir_len] = '\0';
+            parent = parent_arg;
+        }
+    }
+    char *parent_real = realpath(parent, NULL);
+    free(parent_arg);
+    if (!parent_real) {
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    size_t plen = strlen(parent_real);
+    size_t blen = strlen(base);
+    bool root = plen == 1 && parent_real[0] == '/';
+    size_t size = plen + (root ? 0 : 1) + blen + 5 + 1;
+    char *lock = malloc(size);
+    if (!lock) {
+        free(parent_real);
+        xmp_err_no_memory(err);
+        return XMP_NO_MEMORY;
+    }
+    int written = snprintf(lock, size, root ? "%s%s.lock" : "%s/%s.lock",
+                           parent_real, base);
+    free(parent_real);
+    if (written < 0 || (size_t)written >= size) {
+        free(lock);
+        return xmp_sqlite_fail(NULL, err, XMP_UNAVAILABLE);
+    }
+    *out = lock;
+    return XMP_OK;
 #endif
 }
 
@@ -698,21 +960,22 @@ xmp_status xmp_sqlite_open_variant(const char *path,
     char *lock_path = NULL;
     bool mutex_ready = false;
 
-    size_t path_len = strlen(path);
     impl->path = xmp_strdup(path);
-    lock_path = malloc(path_len + sizeof(".lock"));
-    if (!impl->path || !lock_path) {
+    if (!impl->path) {
         status = XMP_NO_MEMORY;
         xmp_err_no_memory(err);
         goto fail;
     }
-    memcpy(lock_path, path, path_len);
-    memcpy(lock_path + path_len, ".lock", sizeof(".lock"));
-
+    status = sqlite_canonical_lock_path(path, &lock_path, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
     status = sqlite_acquire_lock(impl, lock_path, err);
     if (status != XMP_OK) {
         goto fail;
     }
+    free(lock_path);
+    lock_path = NULL;
 
     int rc = sqlite3_open_v2(
         path, &impl->write_db,

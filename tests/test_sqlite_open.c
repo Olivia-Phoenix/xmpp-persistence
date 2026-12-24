@@ -1,3 +1,7 @@
+#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
+
 #include <sqlite3.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -493,6 +497,37 @@ static int test_commit_failure_consumes_tx_and_unlocks(void)
     return 0;
 }
 
+#ifndef _WIN32
+static int test_open_rejects_symlink_alias(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_persistence *p2 = NULL;
+    xmp_error e;
+    char target[XMP_TEST_PATH_MAX];
+    char alias_path[XMP_TEST_PATH_MAX + 64];
+
+    XMP_CHECK(xmp_test_db_path(&db, "open-symlink") == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    XMP_REQUIRE(realpath(db.path, target) != NULL);
+    int n = snprintf(alias_path, sizeof(alias_path), "%s.alias.sqlite3",
+                     db.path);
+    XMP_CHECK(n > 0 && (size_t)n < sizeof(alias_path));
+    (void)remove(alias_path);
+    XMP_CHECK(symlink(target, alias_path) == 0);
+
+    XMP_CHECK(xmp_sqlite_open(alias_path, &p2, &e) == XMP_UNAVAILABLE &&
+              p2 == NULL);
+
+    xmp_close(p);
+    XMP_CHECK(xmp_sqlite_open(alias_path, &p2, &e) == XMP_OK);
+    xmp_close(p2);
+    (void)remove(alias_path);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+#endif
+
 static int test_free_helpers_zero_safe(void)
 {
     xmp_archive_page page;
@@ -555,6 +590,9 @@ int main(void)
     failures += test_close_with_open_read_txn() != 0;
     failures += test_close_with_open_write_txn() != 0;
     failures += test_commit_failure_consumes_tx_and_unlocks() != 0;
+#ifndef _WIN32
+    failures += test_open_rejects_symlink_alias() != 0;
+#endif
     failures += test_free_helpers_zero_safe() != 0;
 
     if (failures != 0) {
