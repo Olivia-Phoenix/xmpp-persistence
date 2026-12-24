@@ -599,6 +599,48 @@ static int page_is_zeroed(const xmp_archive_page *pg)
            pg->last_uid[0] == '\0';
 }
 
+static int test_page_rejects_too_many_filter_ids(const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    char uid[XMP_UID_BUF];
+    xmp_test_uid(uid, 950);
+    const char *ids[XMP_MAX_PAGE + 1];
+
+    for (size_t i = 0; i < XMP_MAX_PAGE + 1; i++) {
+        ids[i] = uid;
+    }
+
+    XMP_CHECK(xmp_test_open(b, "page-too-many-ids", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    XMP_CHECK(append_row(tx, "alice@x", uid, 950, "bob@x", 100,
+                         XMP_KIND_CHAT) == 0);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    xmp_archive_query q;
+    xmp_archive_page pg;
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    q.filter_ids = ids;
+    q.filter_id_count = XMP_MAX_PAGE + 1;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(e.code == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(page_is_zeroed(&pg));
+    xmp_archive_page_free(&pg);
+
+    q.filter_id_count = XMP_MAX_PAGE;
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 1 && strcmp(pg.items[0].uid, uid) == 0);
+    xmp_archive_page_free(&pg);
+
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
 static int test_page_forward_pagination(const xmp_test_backend *b)
 {
     xmp_test_db db;
@@ -2112,6 +2154,7 @@ int xmp_contract_archive(const xmp_test_backend *b)
     failures += test_page_include_groupchat_and_resolution(b) != 0;
     failures += test_page_unknown_ids_raise_not_found(b) != 0;
     failures += test_page_filter_ids_and_bounds(b) != 0;
+    failures += test_page_rejects_too_many_filter_ids(b) != 0;
     failures += test_page_invalid_arguments(b) != 0;
     failures += test_page_clamps_limit_to_1000(b) != 0;
     failures += test_page_preserves_binary_blob_and_null_body(b) != 0;

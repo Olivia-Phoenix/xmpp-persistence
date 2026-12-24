@@ -909,6 +909,10 @@ xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
+    if (q->filter_id_count > XMP_MAX_PAGE) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
     if (q->filter_id_count > 0) {
         if (!q->filter_ids) {
             xmp_err_set(err, XMP_INVALID_ARGUMENT);
