@@ -29,6 +29,16 @@ static int string_list_is_zeroed(const xmp_string_list *list)
     return list->items == NULL && list->count == 0;
 }
 
+static int aff_list_is_zeroed(const xmp_affiliation_list *list)
+{
+    return list->items == NULL && list->count == 0;
+}
+
+static int role_list_is_zeroed(const xmp_role_list *list)
+{
+    return list->items == NULL && list->count == 0;
+}
+
 static int append_exact(xmp_txn *tx, const char *archive,
                         char uid_out[XMP_UID_BUF], unsigned uid_n,
                         const char *with_jid, int64_t ts, xmp_kind kind,
@@ -941,6 +951,455 @@ static int test_room_write_ops_reject_read_txn_and_invalid_args(
     return 0;
 }
 
+static int test_affiliations_set_get_list_and_nick_rules(
+    const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_room room;
+    xmp_affiliation aff = XMP_AFF_OWNER;
+    xmp_affiliation_list list;
+    bool created = false;
+
+    XMP_CHECK(xmp_test_open(b, "room-affiliations", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    XMP_CHECK(xmp_room_claim(tx, "r@muc", "owner@x", 100, 500, &room,
+                             &created, &e) == XMP_OK);
+    XMP_CHECK(created);
+    xmp_room_free(&room);
+
+    XMP_CHECK(xmp_room_affiliation(tx, "r@muc", "owner@x", &aff, &e) ==
+              XMP_OK);
+    XMP_CHECK(aff == XMP_AFF_OWNER);
+    aff = XMP_AFF_OWNER;
+    XMP_CHECK(xmp_room_affiliation(tx, "r@muc", "nobody@x", &aff, &e) ==
+              XMP_OK);
+    XMP_CHECK(aff == XMP_AFF_NONE);
+    aff = XMP_AFF_OWNER;
+    XMP_CHECK(xmp_room_affiliation(tx, "missing@muc", "owner@x", &aff, &e) ==
+              XMP_OK);
+    XMP_CHECK(aff == XMP_AFF_NONE);
+
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_KEEP, NULL, &e) == XMP_OK);
+    memset(&list, 0xAB, sizeof(list));
+    XMP_CHECK(xmp_room_list_affiliations(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 2 && list.items != NULL);
+    XMP_CHECK(list.items[0].jid != NULL &&
+              strcmp(list.items[0].jid, "bob@x") == 0);
+    XMP_CHECK(list.items[0].affiliation == XMP_AFF_MEMBER);
+    XMP_CHECK(list.items[0].reserved_nick == NULL);
+    XMP_CHECK(list.items[1].jid != NULL &&
+              strcmp(list.items[1].jid, "owner@x") == 0);
+    XMP_CHECK(list.items[1].affiliation == XMP_AFF_OWNER);
+    XMP_CHECK(list.items[1].reserved_nick == NULL);
+    xmp_affiliation_list_free(&list);
+    XMP_CHECK(aff_list_is_zeroed(&list));
+
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_SET, "Bobby", &e) == XMP_OK);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_ADMIN,
+                                       XMP_NICK_KEEP, NULL, &e) == XMP_OK);
+    aff = XMP_AFF_NONE;
+    XMP_CHECK(xmp_room_affiliation(tx, "r@muc", "bob@x", &aff, &e) == XMP_OK);
+    XMP_CHECK(aff == XMP_AFF_ADMIN);
+    XMP_CHECK(xmp_room_list_affiliations(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 2 && list.items != NULL);
+    XMP_CHECK(strcmp(list.items[0].jid, "bob@x") == 0);
+    XMP_CHECK(list.items[0].affiliation == XMP_AFF_ADMIN);
+    XMP_CHECK(list.items[0].reserved_nick != NULL &&
+              strcmp(list.items[0].reserved_nick, "Bobby") == 0);
+    xmp_affiliation_list_free(&list);
+
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_OUTCAST,
+                                       XMP_NICK_SET, "Ignored", &e) == XMP_OK);
+    aff = XMP_AFF_NONE;
+    XMP_CHECK(xmp_room_affiliation(tx, "r@muc", "bob@x", &aff, &e) == XMP_OK);
+    XMP_CHECK(aff == XMP_AFF_OUTCAST);
+    XMP_CHECK(xmp_room_list_affiliations(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 2 && list.items != NULL &&
+              strcmp(list.items[0].jid, "bob@x") == 0 &&
+              list.items[0].affiliation == XMP_AFF_OUTCAST &&
+              list.items[0].reserved_nick == NULL);
+    xmp_affiliation_list_free(&list);
+
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_SET, "Bobby", &e) == XMP_OK);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_CLEAR, NULL, &e) == XMP_OK);
+    XMP_CHECK(xmp_room_list_affiliations(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 2 && list.items != NULL &&
+              strcmp(list.items[0].jid, "bob@x") == 0 &&
+              list.items[0].affiliation == XMP_AFF_MEMBER &&
+              list.items[0].reserved_nick == NULL);
+    xmp_affiliation_list_free(&list);
+
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_NONE,
+                                       XMP_NICK_KEEP, NULL, &e) == XMP_OK);
+    aff = XMP_AFF_OWNER;
+    XMP_CHECK(xmp_room_affiliation(tx, "r@muc", "bob@x", &aff, &e) == XMP_OK);
+    XMP_CHECK(aff == XMP_AFF_NONE);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_NONE,
+                                       XMP_NICK_KEEP, NULL, &e) == XMP_OK);
+
+    XMP_CHECK(xmp_room_set_affiliation(tx, "missing@muc", "bob@x",
+                                       XMP_AFF_MEMBER, XMP_NICK_KEEP, NULL,
+                                       &e) == XMP_NOT_FOUND);
+    XMP_CHECK(e.code == XMP_NOT_FOUND && e.kind == XMP_NF_ROOM &&
+              strcmp(e.id, "missing@muc") == 0);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_SET, NULL, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x",
+                                       (xmp_affiliation)42, XMP_NICK_KEEP,
+                                       NULL, &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       (xmp_nick_action)42, NULL, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_affiliation(tx, NULL, "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_KEEP, NULL, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "", "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_KEEP, NULL, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", NULL, XMP_AFF_MEMBER,
+                                       XMP_NICK_KEEP, NULL, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "", XMP_AFF_MEMBER,
+                                       XMP_NICK_KEEP, NULL, &e) ==
+              XMP_INVALID_ARGUMENT);
+    aff = XMP_AFF_OWNER;
+    XMP_CHECK(xmp_room_affiliation(tx, "r@muc", "bob@x", &aff, &e) == XMP_OK);
+    XMP_CHECK(aff == XMP_AFF_NONE);
+    aff = XMP_AFF_OWNER;
+    XMP_CHECK(xmp_room_affiliation(tx, NULL, "bob@x", &aff, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(aff == XMP_AFF_NONE);
+    aff = XMP_AFF_OWNER;
+    XMP_CHECK(xmp_room_affiliation(tx, "r@muc", "", &aff, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(aff == XMP_AFF_NONE);
+    XMP_CHECK(xmp_room_affiliation(tx, "r@muc", "bob@x", NULL, &e) ==
+              XMP_INVALID_ARGUMENT);
+    memset(&list, 0xAB, sizeof(list));
+    XMP_CHECK(xmp_room_list_affiliations(tx, "missing@muc", &list, &e) ==
+              XMP_OK);
+    XMP_CHECK(aff_list_is_zeroed(&list));
+    memset(&list, 0xAB, sizeof(list));
+    XMP_CHECK(xmp_room_list_affiliations(tx, "", &list, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(aff_list_is_zeroed(&list));
+    memset(&list, 0xAB, sizeof(list));
+    XMP_CHECK(xmp_room_list_affiliations(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 1 && list.items != NULL &&
+              strcmp(list.items[0].jid, "owner@x") == 0 &&
+              list.items[0].affiliation == XMP_AFF_OWNER);
+    xmp_affiliation_list_free(&list);
+
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_KEEP, NULL, &e) ==
+              XMP_INVALID_ARGUMENT);
+    aff = XMP_AFF_NONE;
+    XMP_CHECK(xmp_room_affiliation(tx, "r@muc", "owner@x", &aff, &e) ==
+              XMP_OK);
+    XMP_CHECK(aff == XMP_AFF_OWNER);
+    XMP_CHECK(xmp_room_list_affiliations(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 1 && list.items != NULL &&
+              strcmp(list.items[0].jid, "owner@x") == 0);
+    xmp_affiliation_list_free(&list);
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
+static int test_roles_set_get_list(const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_room room;
+    xmp_role role = XMP_ROLE_MODERATOR;
+    xmp_role_list list;
+    bool created = false;
+
+    XMP_CHECK(xmp_test_open(b, "room-roles", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    XMP_CHECK(xmp_room_claim(tx, "r@muc", "owner@x", 100, 500, &room,
+                             &created, &e) == XMP_OK);
+    XMP_CHECK(created);
+    xmp_room_free(&room);
+
+    role = XMP_ROLE_MODERATOR;
+    XMP_CHECK(xmp_room_role(tx, "r@muc", "mod@x", &role, &e) == XMP_OK);
+    XMP_CHECK(role == XMP_ROLE_NONE);
+    role = XMP_ROLE_VISITOR;
+    XMP_CHECK(xmp_room_role(tx, "missing@muc", "mod@x", &role, &e) == XMP_OK);
+    XMP_CHECK(role == XMP_ROLE_NONE);
+
+    XMP_CHECK(xmp_room_set_role(tx, "r@muc", "mod@x", XMP_ROLE_MODERATOR,
+                                &e) == XMP_OK);
+    XMP_CHECK(xmp_room_set_role(tx, "r@muc", "vis@x", XMP_ROLE_VISITOR, &e) ==
+              XMP_OK);
+    memset(&list, 0xAB, sizeof(list));
+    XMP_CHECK(xmp_room_list_roles(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 2 && list.items != NULL);
+    XMP_CHECK(list.items[0].jid != NULL &&
+              strcmp(list.items[0].jid, "mod@x") == 0);
+    XMP_CHECK(list.items[0].role == XMP_ROLE_MODERATOR);
+    XMP_CHECK(list.items[1].jid != NULL &&
+              strcmp(list.items[1].jid, "vis@x") == 0);
+    XMP_CHECK(list.items[1].role == XMP_ROLE_VISITOR);
+    xmp_role_list_free(&list);
+    XMP_CHECK(role_list_is_zeroed(&list));
+
+    role = XMP_ROLE_NONE;
+    XMP_CHECK(xmp_room_role(tx, "r@muc", "mod@x", &role, &e) == XMP_OK);
+    XMP_CHECK(role == XMP_ROLE_MODERATOR);
+
+    XMP_CHECK(xmp_room_set_role(tx, "r@muc", "mod@x", XMP_ROLE_PARTICIPANT,
+                                &e) == XMP_OK);
+    role = XMP_ROLE_NONE;
+    XMP_CHECK(xmp_room_role(tx, "r@muc", "mod@x", &role, &e) == XMP_OK);
+    XMP_CHECK(role == XMP_ROLE_PARTICIPANT);
+    XMP_CHECK(xmp_room_list_roles(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 2 && list.items != NULL &&
+              strcmp(list.items[0].jid, "mod@x") == 0 &&
+              list.items[0].role == XMP_ROLE_PARTICIPANT &&
+              strcmp(list.items[1].jid, "vis@x") == 0 &&
+              list.items[1].role == XMP_ROLE_VISITOR);
+    xmp_role_list_free(&list);
+
+    XMP_CHECK(xmp_room_set_role(tx, "r@muc", "mod@x", XMP_ROLE_NONE, &e) ==
+              XMP_OK);
+    role = XMP_ROLE_MODERATOR;
+    XMP_CHECK(xmp_room_role(tx, "r@muc", "mod@x", &role, &e) == XMP_OK);
+    XMP_CHECK(role == XMP_ROLE_NONE);
+    XMP_CHECK(xmp_room_set_role(tx, "r@muc", "mod@x", XMP_ROLE_NONE, &e) ==
+              XMP_OK);
+    XMP_CHECK(xmp_room_list_roles(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 1 && list.items != NULL &&
+              strcmp(list.items[0].jid, "vis@x") == 0 &&
+              list.items[0].role == XMP_ROLE_VISITOR);
+    xmp_role_list_free(&list);
+
+    XMP_CHECK(xmp_room_set_role(tx, "missing@muc", "mod@x",
+                                XMP_ROLE_MODERATOR, &e) == XMP_NOT_FOUND);
+    XMP_CHECK(e.code == XMP_NOT_FOUND && e.kind == XMP_NF_ROOM &&
+              strcmp(e.id, "missing@muc") == 0);
+    XMP_CHECK(xmp_room_set_role(tx, "r@muc", "mod@x", (xmp_role)42, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x",
+                                       (xmp_affiliation)42, XMP_NICK_KEEP,
+                                       NULL, &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       (xmp_nick_action)42, NULL, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_role(tx, NULL, "mod@x", XMP_ROLE_MODERATOR, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_role(tx, "", "mod@x", XMP_ROLE_MODERATOR, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_role(tx, "r@muc", NULL, XMP_ROLE_MODERATOR, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(xmp_room_set_role(tx, "r@muc", "", XMP_ROLE_MODERATOR, &e) ==
+              XMP_INVALID_ARGUMENT);
+    role = XMP_ROLE_MODERATOR;
+    XMP_CHECK(xmp_room_role(tx, NULL, "mod@x", &role, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(role == XMP_ROLE_NONE);
+    role = XMP_ROLE_MODERATOR;
+    XMP_CHECK(xmp_room_role(tx, "r@muc", "", &role, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(role == XMP_ROLE_NONE);
+    XMP_CHECK(xmp_room_role(tx, "r@muc", "mod@x", NULL, &e) ==
+              XMP_INVALID_ARGUMENT);
+    memset(&list, 0xAB, sizeof(list));
+    XMP_CHECK(xmp_room_list_roles(tx, "missing@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(role_list_is_zeroed(&list));
+    memset(&list, 0xAB, sizeof(list));
+    XMP_CHECK(xmp_room_list_roles(tx, "", &list, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(role_list_is_zeroed(&list));
+
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    XMP_CHECK(xmp_room_set_role(tx, "r@muc", "mod@x", XMP_ROLE_MODERATOR,
+                                &e) == XMP_INVALID_ARGUMENT);
+    role = XMP_ROLE_NONE;
+    XMP_CHECK(xmp_room_role(tx, "r@muc", "vis@x", &role, &e) == XMP_OK);
+    XMP_CHECK(role == XMP_ROLE_VISITOR);
+    XMP_CHECK(xmp_room_list_roles(tx, "r@muc", &list, &e) == XMP_OK);
+    XMP_CHECK(list.count == 1 && list.items != NULL &&
+              strcmp(list.items[0].jid, "vis@x") == 0);
+    xmp_role_list_free(&list);
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
+static int test_room_destroy_cascades_config_affiliations_roles(
+    const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_room room;
+    xmp_room_fields config;
+    xmp_affiliation_list affs;
+    xmp_role_list roles;
+    bool created = false;
+    bool destroyed = false;
+    bool found = true;
+
+    static const xmp_room_field cfg[] = { { "a", "1" } };
+
+    XMP_CHECK(xmp_test_open(b, "room-destroy-cascade", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    XMP_CHECK(xmp_room_claim(tx, "r@muc", "owner@x", 100, 500, &room,
+                             &created, &e) == XMP_OK);
+    XMP_CHECK(created);
+    xmp_room_free(&room);
+    XMP_CHECK(xmp_room_set_config(tx, "r@muc", cfg, 1, &room, &e) == XMP_OK);
+    xmp_room_free(&room);
+    XMP_CHECK(xmp_room_set_affiliation(tx, "r@muc", "bob@x", XMP_AFF_MEMBER,
+                                       XMP_NICK_SET, "B", &e) == XMP_OK);
+    XMP_CHECK(xmp_room_set_role(tx, "r@muc", "mod@x", XMP_ROLE_MODERATOR,
+                                &e) == XMP_OK);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_write(p);
+    destroyed = false;
+    XMP_CHECK(xmp_room_destroy(tx, "r@muc", &destroyed, &e) == XMP_OK);
+    XMP_CHECK(destroyed);
+
+    memset(&room, 0xAB, sizeof(room));
+    found = true;
+    XMP_CHECK(xmp_room_get(tx, "r@muc", &room, &found, &e) == XMP_OK);
+    XMP_CHECK(!found && room_is_zeroed(&room));
+    memset(&config, 0xAB, sizeof(config));
+    XMP_CHECK(xmp_room_get_config(tx, "r@muc", &config, &e) == XMP_NOT_FOUND);
+    XMP_CHECK(e.code == XMP_NOT_FOUND && e.kind == XMP_NF_ROOM &&
+              fields_is_zeroed(&config));
+    memset(&affs, 0xAB, sizeof(affs));
+    XMP_CHECK(xmp_room_list_affiliations(tx, "r@muc", &affs, &e) == XMP_OK);
+    XMP_CHECK(aff_list_is_zeroed(&affs));
+    memset(&roles, 0xAB, sizeof(roles));
+    XMP_CHECK(xmp_room_list_roles(tx, "r@muc", &roles, &e) == XMP_OK);
+    XMP_CHECK(role_list_is_zeroed(&roles));
+
+    XMP_CHECK(xmp_room_claim(tx, "r@muc", "owner@x", 200, 500, &room,
+                             &created, &e) == XMP_OK);
+    XMP_CHECK(created && room.archive != NULL &&
+              strcmp(room.archive, "r@muc#2") == 0);
+    XMP_CHECK(room.state == XMP_ROOM_LOCKED);
+    xmp_room_free(&room);
+
+    memset(&config, 0xAB, sizeof(config));
+    XMP_CHECK(xmp_room_get_config(tx, "r@muc", &config, &e) == XMP_OK);
+    XMP_CHECK(config.count == 0 && fields_is_zeroed(&config));
+    xmp_room_fields_free(&config);
+    memset(&affs, 0xAB, sizeof(affs));
+    XMP_CHECK(xmp_room_list_affiliations(tx, "r@muc", &affs, &e) == XMP_OK);
+    XMP_CHECK(affs.count == 1 && affs.items != NULL);
+    XMP_CHECK(affs.items[0].jid != NULL &&
+              strcmp(affs.items[0].jid, "owner@x") == 0);
+    XMP_CHECK(affs.items[0].affiliation == XMP_AFF_OWNER);
+    XMP_CHECK(affs.items[0].reserved_nick == NULL);
+    xmp_affiliation_list_free(&affs);
+    memset(&roles, 0xAB, sizeof(roles));
+    XMP_CHECK(xmp_room_list_roles(tx, "r@muc", &roles, &e) == XMP_OK);
+    XMP_CHECK(role_list_is_zeroed(&roles));
+
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
+typedef struct {
+    xmp_persistence *p;
+    const char *owner;
+    xmp_status status;
+    bool created;
+    char archive[128];
+} claim_thread_arg;
+
+static void claim_room_thread(void *vp)
+{
+    claim_thread_arg *arg = vp;
+    xmp_error e;
+    xmp_error_clear(&e);
+    xmp_txn *tx = NULL;
+    arg->status = xmp_write_begin(arg->p, &tx, &e);
+    if (arg->status != XMP_OK) {
+        return;
+    }
+    xmp_room room;
+    memset(&room, 0, sizeof(room));
+    xmp_status status =
+        xmp_room_claim(tx, "racer@muc", arg->owner, 1000, 100, &room,
+                       &arg->created, &e);
+    if (status == XMP_OK && room.archive) {
+        snprintf(arg->archive, sizeof(arg->archive), "%s", room.archive);
+    }
+    xmp_room_free(&room);
+    if (status != XMP_OK) {
+        arg->status = status;
+        xmp_rollback(tx);
+        return;
+    }
+    xmp_status commit_status = xmp_commit(tx, &e);
+    if (commit_status != XMP_OK) {
+        arg->status = commit_status;
+    }
+}
+
+static int test_concurrent_room_claim_creates_once(
+    const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_room_list rooms;
+    xmp_affiliation_list affs;
+
+    XMP_CHECK(xmp_test_open(b, "room-claim-race", &db, &p) == XMP_OK);
+
+    claim_thread_arg a = { p, "owner1@x", XMP_OK, false, "" };
+    claim_thread_arg c = { p, "owner2@x", XMP_OK, false, "" };
+    XMP_CHECK(xmp_test_run_two_threads(claim_room_thread, &a,
+                                       claim_room_thread, &c) == 0);
+    XMP_CHECK(a.status == XMP_OK && c.status == XMP_OK);
+    XMP_CHECK(a.created != c.created);
+    XMP_CHECK(strcmp(a.archive, "racer@muc#1") == 0);
+    XMP_CHECK(strcmp(c.archive, "racer@muc#1") == 0);
+    const char *winner = a.created ? a.owner : c.owner;
+
+    xmp_txn *tx = xmp_test_read(p);
+    memset(&rooms, 0xAB, sizeof(rooms));
+    XMP_CHECK(xmp_room_list(tx, false, XMP_ROOM_LOCKED, &rooms, &e) == XMP_OK);
+    XMP_CHECK(rooms.count == 1 && rooms.items != NULL &&
+              rooms.items[0].jid != NULL &&
+              strcmp(rooms.items[0].jid, "racer@muc") == 0);
+    xmp_room_list_free(&rooms);
+    memset(&affs, 0xAB, sizeof(affs));
+    XMP_CHECK(xmp_room_list_affiliations(tx, "racer@muc", &affs, &e) ==
+              XMP_OK);
+    XMP_CHECK(affs.count == 1 && affs.items != NULL);
+    XMP_CHECK(affs.items[0].jid != NULL &&
+              strcmp(affs.items[0].jid, winner) == 0);
+    XMP_CHECK(affs.items[0].affiliation == XMP_AFF_OWNER);
+    XMP_CHECK(affs.items[0].reserved_nick == NULL);
+    xmp_affiliation_list_free(&affs);
+    xmp_test_commit(tx);
+
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
 int xmp_contract_room(const xmp_test_backend *b)
 {
     if (!b || !b->open) {
@@ -962,6 +1421,11 @@ int xmp_contract_room(const xmp_test_backend *b)
     failures += test_room_sweep_expired_only_locked_past_deadline(b) != 0;
     failures +=
         test_room_write_ops_reject_read_txn_and_invalid_args(b) != 0;
+    failures += test_affiliations_set_get_list_and_nick_rules(b) != 0;
+    failures += test_roles_set_get_list(b) != 0;
+    failures +=
+        test_room_destroy_cascades_config_affiliations_roles(b) != 0;
+    failures += test_concurrent_room_claim_creates_once(b) != 0;
     if (failures != 0) {
         fprintf(stderr, "%s: %d room contract test(s) failed\n",
                 b->name ? b->name : "backend", failures);

@@ -472,3 +472,123 @@ xmp_status xmp_room_sweep_expired(xmp_txn *tx, int64_t now,
     }
     return status;
 }
+
+xmp_status xmp_room_affiliation(xmp_txn *tx, const char *jid,
+                                const char *bare,
+                                xmp_affiliation *affiliation, xmp_error *err)
+{
+    if (affiliation) {
+        *affiliation = XMP_AFF_NONE;
+    }
+    if (!tx || !affiliation) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_affiliation) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status =
+        tx->ops->room_affiliation(tx, jid, bare, affiliation, err);
+    if (status != XMP_OK) {
+        *affiliation = XMP_AFF_NONE;
+    }
+    return status;
+}
+
+xmp_status xmp_room_set_affiliation(xmp_txn *tx, const char *jid,
+                                    const char *bare,
+                                    xmp_affiliation affiliation,
+                                    xmp_nick_action nick_action,
+                                    const char *nick, xmp_error *err)
+{
+    if (!tx) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_set_affiliation) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    return tx->ops->room_set_affiliation(tx, jid, bare, affiliation,
+                                         nick_action, nick, err);
+}
+
+xmp_status xmp_room_list_affiliations(xmp_txn *tx, const char *jid,
+                                      xmp_affiliation_list *out,
+                                      xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_list_affiliations) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status =
+        tx->ops->room_list_affiliations(tx, jid, out, err);
+    if (status != XMP_OK) {
+        memset(out, 0, sizeof(*out));
+    }
+    return status;
+}
+
+xmp_status xmp_room_role(xmp_txn *tx, const char *jid, const char *bare,
+                         xmp_role *role, xmp_error *err)
+{
+    if (role) {
+        *role = XMP_ROLE_NONE;
+    }
+    if (!tx || !role) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_role) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->room_role(tx, jid, bare, role, err);
+    if (status != XMP_OK) {
+        *role = XMP_ROLE_NONE;
+    }
+    return status;
+}
+
+xmp_status xmp_room_set_role(xmp_txn *tx, const char *jid, const char *bare,
+                             xmp_role role, xmp_error *err)
+{
+    if (!tx) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_set_role) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    return tx->ops->room_set_role(tx, jid, bare, role, err);
+}
+
+xmp_status xmp_room_list_roles(xmp_txn *tx, const char *jid,
+                               xmp_role_list *out, xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->room_list_roles) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->room_list_roles(tx, jid, out, err);
+    if (status != XMP_OK) {
+        memset(out, 0, sizeof(*out));
+    }
+    return status;
+}

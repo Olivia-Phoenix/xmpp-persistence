@@ -454,6 +454,12 @@ static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
     .room_set_subject = xmp_sqlite_room_set_subject,
     .room_destroy = xmp_sqlite_room_destroy,
     .room_sweep_expired = xmp_sqlite_room_sweep_expired,
+    .room_affiliation = xmp_sqlite_room_affiliation,
+    .room_set_affiliation = xmp_sqlite_room_set_affiliation,
+    .room_list_affiliations = xmp_sqlite_room_list_affiliations,
+    .room_role = xmp_sqlite_room_role,
+    .room_set_role = xmp_sqlite_room_set_role,
+    .room_list_roles = xmp_sqlite_room_list_roles,
 };
 
 xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,

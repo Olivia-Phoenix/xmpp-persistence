@@ -56,6 +56,14 @@ typedef struct {
     sqlite3_stmt *stmt_room_expire_list;
     sqlite3_stmt *stmt_room_expire_delete;
     sqlite3_stmt *stmt_room_destroy;
+    sqlite3_stmt *stmt_aff_select;
+    sqlite3_stmt *stmt_aff_delete;
+    sqlite3_stmt *stmt_aff_upsert;
+    sqlite3_stmt *stmt_aff_list;
+    sqlite3_stmt *stmt_role_select;
+    sqlite3_stmt *stmt_role_delete;
+    sqlite3_stmt *stmt_role_upsert;
+    sqlite3_stmt *stmt_role_list;
 } xmp_sqlite_impl;
 
 typedef struct {
@@ -139,5 +147,25 @@ xmp_status xmp_sqlite_room_destroy(xmp_txn *tx, const char *jid,
 xmp_status xmp_sqlite_room_sweep_expired(xmp_txn *tx, int64_t now,
                                          xmp_string_list *removed,
                                          xmp_error *err);
+xmp_status xmp_sqlite_room_affiliation(xmp_txn *tx, const char *jid,
+                                       const char *bare,
+                                       xmp_affiliation *affiliation,
+                                       xmp_error *err);
+xmp_status xmp_sqlite_room_set_affiliation(xmp_txn *tx, const char *jid,
+                                           const char *bare,
+                                           xmp_affiliation affiliation,
+                                           xmp_nick_action nick_action,
+                                           const char *nick, xmp_error *err);
+xmp_status xmp_sqlite_room_list_affiliations(xmp_txn *tx, const char *jid,
+                                             xmp_affiliation_list *out,
+                                             xmp_error *err);
+xmp_status xmp_sqlite_room_role(xmp_txn *tx, const char *jid,
+                                const char *bare, xmp_role *role,
+                                xmp_error *err);
+xmp_status xmp_sqlite_room_set_role(xmp_txn *tx, const char *jid,
+                                    const char *bare, xmp_role role,
+                                    xmp_error *err);
+xmp_status xmp_sqlite_room_list_roles(xmp_txn *tx, const char *jid,
+                                      xmp_role_list *out, xmp_error *err);
 
 #endif

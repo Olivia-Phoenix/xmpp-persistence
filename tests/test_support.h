@@ -64,4 +64,11 @@ xmp_txn *xmp_test_read(xmp_persistence *p);
 void xmp_test_commit(xmp_txn *tx); /* aborts on failure */
 void xmp_test_rollback(xmp_txn *tx);
 
+typedef void (*xmp_test_thread_fn)(void *arg);
+
+/* Start a and b at a shared barrier and join both. Returns 0 only if both
+ * threads were created and joined. */
+int xmp_test_run_two_threads(xmp_test_thread_fn a, void *a_arg,
+                             xmp_test_thread_fn b, void *b_arg);
+
 #endif
