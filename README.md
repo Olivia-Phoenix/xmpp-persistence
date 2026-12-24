@@ -79,7 +79,12 @@ int main(void)
 
     /* Claim or fetch a room and append a message in one write commit. */
     xmp_txn *tx = NULL;
-    if (xmp_write_begin(p, &tx, &err) == XMP_OK) {
+    if (xmp_write_begin(p, &tx, &err) != XMP_OK) {
+        fprintf(stderr, "write_begin failed (%d)\n", (int)err.code);
+        xmp_close(p);
+        return 1;
+    }
+    {
         xmp_room room;
         bool created = false;
         char uid[XMP_UID_BUF];
@@ -89,7 +94,10 @@ int main(void)
         xmp_status st = xmp_room_claim(
             tx, "harfleur@chat.shakespeare.lit", "bard@shakespeare.lit",
             1790000000000LL, 60000, &room, &created, &err);
-        if (st == XMP_OK && xmp_new_uid(p, uid, &err) == XMP_OK) {
+        if (st == XMP_OK) {
+            st = xmp_new_uid(p, uid, &err);
+        }
+        if (st == XMP_OK) {
             static const char stanza[] =
                 "<message type='groupchat'><body>hello</body></message>";
             xmp_new_message msg;
@@ -105,11 +113,16 @@ int main(void)
         }
         if (st == XMP_OK) {
             /* Commit before emitting or acking the stanza. */
-            (void)xmp_commit(tx, &err); /* always consumes tx */
+            st = xmp_commit(tx, &err); /* always consumes tx, even on failure */
         } else {
             xmp_rollback(tx);
         }
         xmp_room_free(&room);
+        if (st != XMP_OK) {
+            fprintf(stderr, "write failed (%d)\n", (int)err.code);
+            xmp_close(p);
+            return 1; /* do not emit or ack without a committed write */
+        }
     }
 
     /* Read a page from a snapshot; page data is heap-owned. */
