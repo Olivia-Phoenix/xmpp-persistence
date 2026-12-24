@@ -1,0 +1,50 @@
+# Build trees
+/build/
+build*/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+.ninja_deps
+.ninja_log
+build.ninja
+
+# Objects and binaries
+*.o
+*.obj
+*.a
+*.lib
+*.exe
+*.dll
+*.so
+*.so.*
+*.dylib
+*.pdb
+*.ilk
+*.exp
+
+# Local test databases
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3.lock
+*.db
+*.db-wal
+*.db-shm
+*.db.lock
+
+# IDE and editors
+.vs/
+.vscode/
+.idea/
+*.sln
+*.vcxproj*
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
