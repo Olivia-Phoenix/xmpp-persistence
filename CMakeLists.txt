@@ -119,4 +119,40 @@ if(XMP_BUILD_TESTS)
         target_link_libraries(test_contract_sqlite PRIVATE Threads::Threads)
     endif()
     add_test(NAME xmp_contract_sqlite COMMAND test_contract_sqlite)
+
+    add_executable(xmp_crash_writer tests/helpers/crash_writer.c
+        tests/test_support.c)
+    target_link_libraries(xmp_crash_writer PRIVATE xmpp_persistence)
+    target_include_directories(xmp_crash_writer PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(xmp_crash_writer PRIVATE
+        XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+    if(NOT WIN32)
+        target_link_libraries(xmp_crash_writer PRIVATE Threads::Threads)
+    endif()
+
+    add_executable(xmp_lock_probe tests/helpers/lock_probe.c
+        tests/test_support.c)
+    target_link_libraries(xmp_lock_probe PRIVATE xmpp_persistence)
+    target_include_directories(xmp_lock_probe PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(xmp_lock_probe PRIVATE
+        XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+    if(NOT WIN32)
+        target_link_libraries(xmp_lock_probe PRIVATE Threads::Threads)
+    endif()
+
+    add_executable(test_sqlite_helpers tests/test_sqlite_helpers.c
+        tests/test_support.c)
+    target_link_libraries(test_sqlite_helpers PRIVATE xmpp_persistence)
+    target_include_directories(test_sqlite_helpers PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_compile_definitions(test_sqlite_helpers PRIVATE
+        XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp"
+        XMP_TEST_HELPER_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    if(NOT WIN32)
+        target_link_libraries(test_sqlite_helpers PRIVATE Threads::Threads)
+    endif()
+    add_dependencies(test_sqlite_helpers xmp_crash_writer xmp_lock_probe)
+    add_test(NAME xmp_sqlite_helpers COMMAND test_sqlite_helpers)
 endif()
