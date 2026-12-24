@@ -211,7 +211,10 @@ Opening a path with `xmp_sqlite_open`:
   `xmp_orphan_list`, deleted with `xmp_orphan_delete`, or reattached to the
   live room with `xmp_room_graft` (which preserves stored timestamps, so a
   grafted archive is ordered by archive order and may be timestamp
-  non-monotonic).
+  non-monotonic). Administration derives orphan candidates only from
+  `room_generations`, never by parsing archive ids: a hand-written or legacy
+  `messages` row whose archive is not in `room_generations` stays invisible to
+  `xmp_orphan_list` and the orphan-delete/graft guards.
 - **Redaction keeps rows:** `xmp_redact` clears `stanza` and `body` on the
   named row and cascades to mirror rows that reference it, but keeps the row
   with its `uid`, `ts` and `with_jid`. The uid remains usable as a cursor and
