@@ -26,20 +26,6 @@
 #define SQL_ADMIN_GRAFT_MIRRORS                                                \
     "UPDATE messages SET origin_archive = ?1 WHERE origin_archive = ?2"
 
-static xmp_status prepare_one_admin(sqlite3 *db, const char *sql,
-                                    sqlite3_stmt **out, xmp_error *err)
-{
-    sqlite3_stmt *stmt = NULL;
-    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
-        *out = NULL;
-        return xmp_sqlite_map_rc(err, rc);
-    }
-    *out = stmt;
-    return XMP_OK;
-}
-
 xmp_status xmp_sqlite_prepare_admin(xmp_sqlite_impl *impl, xmp_error *err)
 {
     if (!impl || !impl->write_db) {
@@ -47,32 +33,32 @@ xmp_status xmp_sqlite_prepare_admin(xmp_sqlite_impl *impl, xmp_error *err)
         return XMP_INVALID_ARGUMENT;
     }
     xmp_status status;
-    status = prepare_one_admin(impl->write_db, SQL_ADMIN_ORPHAN_LIST,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_ADMIN_ORPHAN_LIST,
                                &impl->stmt_admin_orphan_list, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one_admin(impl->write_db, SQL_ADMIN_LEDGER_SELECT,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_ADMIN_LEDGER_SELECT,
                                &impl->stmt_admin_ledger_select, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one_admin(impl->write_db, SQL_ADMIN_LIVE_SELECT,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_ADMIN_LIVE_SELECT,
                                &impl->stmt_admin_live_select, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one_admin(impl->write_db, SQL_ADMIN_ORPHAN_DELETE,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_ADMIN_ORPHAN_DELETE,
                                &impl->stmt_admin_orphan_delete, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one_admin(impl->write_db, SQL_ADMIN_GRAFT_MOVE,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_ADMIN_GRAFT_MOVE,
                                &impl->stmt_admin_graft_move, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one_admin(impl->write_db, SQL_ADMIN_GRAFT_MIRRORS,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_ADMIN_GRAFT_MIRRORS,
                                &impl->stmt_admin_graft_mirrors, err);
     if (status != XMP_OK) {
         goto fail;
@@ -100,82 +86,6 @@ void xmp_sqlite_finalize_admin(xmp_sqlite_impl *impl)
     impl->stmt_admin_graft_move = NULL;
     sqlite3_finalize(impl->stmt_admin_graft_mirrors);
     impl->stmt_admin_graft_mirrors = NULL;
-}
-
-static xmp_status bind_rc(sqlite3_stmt *stmt, int rc, xmp_error *err)
-{
-    if (rc == SQLITE_OK) {
-        return XMP_OK;
-    }
-    xmp_stmt_reset(stmt);
-    return xmp_sqlite_map_rc(err, rc);
-}
-
-static xmp_status acquire_admin_stmt(xmp_sqlite_txn *state,
-                                     sqlite3_stmt *write_stmt, const char *sql,
-                                     sqlite3_stmt **out, bool *owned,
-                                     xmp_error *err)
-{
-    *out = NULL;
-    *owned = false;
-    if (state->is_write) {
-        if (!write_stmt) {
-            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-        }
-        xmp_stmt_reset(write_stmt);
-        *out = write_stmt;
-        return XMP_OK;
-    }
-    sqlite3_stmt *stmt = NULL;
-    int rc = sqlite3_prepare_v2(state->db, sql, -1, &stmt, NULL);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
-        return xmp_sqlite_map_rc(err, rc);
-    }
-    *out = stmt;
-    *owned = true;
-    return XMP_OK;
-}
-
-static void release_admin_stmt(sqlite3_stmt *stmt, bool owned)
-{
-    if (!stmt) {
-        return;
-    }
-    if (owned) {
-        sqlite3_finalize(stmt);
-    } else {
-        xmp_stmt_reset(stmt);
-    }
-}
-
-static xmp_status dup_text_column(sqlite3_stmt *stmt, int col, bool required,
-                                  char **out, xmp_error *err)
-{
-    *out = NULL;
-    if (sqlite3_column_type(stmt, col) == SQLITE_NULL) {
-        if (required) {
-            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-        }
-        return XMP_OK;
-    }
-    const unsigned char *text = sqlite3_column_text(stmt, col);
-    int bytes = sqlite3_column_bytes(stmt, col);
-    if (bytes < 0 || (!text && bytes != 0)) {
-        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-    }
-    size_t len = (size_t)bytes;
-    char *copy = malloc(len + 1);
-    if (!copy) {
-        xmp_err_no_memory(err);
-        return XMP_NO_MEMORY;
-    }
-    if (len != 0) {
-        memcpy(copy, text, len);
-    }
-    copy[len] = '\0';
-    *out = copy;
-    return XMP_OK;
 }
 
 static xmp_status format_archive(const char *room, int64_t generation,
@@ -224,7 +134,7 @@ xmp_status xmp_sqlite_orphan_list(xmp_txn *tx, xmp_orphan_list *out,
 
     sqlite3_stmt *stmt = NULL;
     bool owned = false;
-    xmp_status status = acquire_admin_stmt(
+    xmp_status status = xmp_sqlite_acquire_stmt(
         state, state->is_write ? impl->stmt_admin_orphan_list : NULL,
         SQL_ADMIN_ORPHAN_LIST, &stmt, &owned, err);
     if (status != XMP_OK) {
@@ -273,7 +183,7 @@ xmp_status xmp_sqlite_orphan_list(xmp_txn *tx, xmp_orphan_list *out,
             status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
             goto cleanup;
         }
-        status = dup_text_column(stmt, 0, true, &item->room, err);
+        status = xmp_sqlite_dup_text_column(stmt, 0, true, &item->room, err);
         if (status != XMP_OK) {
             goto cleanup;
         }
@@ -287,12 +197,12 @@ xmp_status xmp_sqlite_orphan_list(xmp_txn *tx, xmp_orphan_list *out,
             goto cleanup;
         }
     }
-    release_admin_stmt(stmt, owned);
+    xmp_sqlite_release_stmt(stmt, owned);
     *out = local;
     return XMP_OK;
 
 cleanup:
-    release_admin_stmt(stmt, owned);
+    xmp_sqlite_release_stmt(stmt, owned);
     xmp_orphan_list_free(&local);
     memset(out, 0, sizeof(*out));
     return status;
@@ -308,10 +218,10 @@ static xmp_status admin_guard_archive(xmp_sqlite_impl *impl,
     }
     sqlite3_stmt *stmt = impl->stmt_admin_ledger_select;
     xmp_stmt_reset(stmt);
-    xmp_status status = bind_rc(stmt, xmp_bind_text(stmt, 1, room), err);
+    xmp_status status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, room), err);
     if (status == XMP_OK) {
         status =
-            bind_rc(stmt, sqlite3_bind_int64(stmt, 2, generation), err);
+            xmp_sqlite_bind_rc(stmt, sqlite3_bind_int64(stmt, 2, generation), err);
     }
     if (status != XMP_OK) {
         return status;
@@ -338,7 +248,7 @@ static xmp_status admin_live_generation(xmp_sqlite_impl *impl,
     *generation = 0;
     sqlite3_stmt *stmt = impl->stmt_admin_live_select;
     xmp_stmt_reset(stmt);
-    xmp_status status = bind_rc(stmt, xmp_bind_text(stmt, 1, room), err);
+    xmp_status status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, room), err);
     if (status != XMP_OK) {
         return status;
     }
@@ -410,7 +320,7 @@ xmp_status xmp_sqlite_orphan_delete(xmp_txn *tx, const char *room,
 
     sqlite3_stmt *stmt = impl->stmt_admin_orphan_delete;
     xmp_stmt_reset(stmt);
-    status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
     free(archive);
     if (status != XMP_OK) {
         return status;
@@ -495,9 +405,9 @@ xmp_status xmp_sqlite_room_graft(xmp_txn *tx, const char *room,
 
     sqlite3_stmt *stmt = impl->stmt_admin_graft_move;
     xmp_stmt_reset(stmt);
-    status = bind_rc(stmt, xmp_bind_text(stmt, 1, target), err);
+    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, target), err);
     if (status == XMP_OK) {
-        status = bind_rc(stmt, xmp_bind_text(stmt, 2, old_archive), err);
+        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 2, old_archive), err);
     }
     if (status != XMP_OK) {
         goto rollback;
@@ -513,9 +423,9 @@ xmp_status xmp_sqlite_room_graft(xmp_txn *tx, const char *room,
 
     stmt = impl->stmt_admin_graft_mirrors;
     xmp_stmt_reset(stmt);
-    status = bind_rc(stmt, xmp_bind_text(stmt, 1, target), err);
+    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, target), err);
     if (status == XMP_OK) {
-        status = bind_rc(stmt, xmp_bind_text(stmt, 2, old_archive), err);
+        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 2, old_archive), err);
     }
     if (status != XMP_OK) {
         goto rollback;

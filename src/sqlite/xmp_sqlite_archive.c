@@ -43,20 +43,6 @@
     "DELETE FROM messages WHERE archive = ?1 AND seq < ?2"
 #define SQL_DELETE_ARCHIVE "DELETE FROM messages WHERE archive = ?1"
 
-static xmp_status prepare_one(sqlite3 *db, const char *sql,
-                              sqlite3_stmt **out, xmp_error *err)
-{
-    sqlite3_stmt *stmt = NULL;
-    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
-        *out = NULL;
-        return xmp_sqlite_map_rc(err, rc);
-    }
-    *out = stmt;
-    return XMP_OK;
-}
-
 xmp_status xmp_sqlite_prepare_archive(xmp_sqlite_impl *impl, xmp_error *err)
 {
     if (!impl || !impl->write_db) {
@@ -64,67 +50,67 @@ xmp_status xmp_sqlite_prepare_archive(xmp_sqlite_impl *impl, xmp_error *err)
         return XMP_INVALID_ARGUMENT;
     }
     xmp_status status;
-    status = prepare_one(impl->write_db, SQL_TS_MAX, &impl->stmt_ts_max, err);
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_TS_MAX, &impl->stmt_ts_max, err);
     if (status != XMP_OK) {
         goto fail;
     }
     const char *insert_sql = impl->order_kind == XMP_SQLITE_ORDER_TEXT
                                  ? SQL_INSERT_MESSAGE_TEXT
                                  : SQL_INSERT_MESSAGE;
-    status = prepare_one(impl->write_db, insert_sql,
+    status = xmp_sqlite_prepare_one(impl->write_db, insert_sql,
                          &impl->stmt_insert_message, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_UID_LOOKUP,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_UID_LOOKUP,
                          &impl->stmt_uid_lookup, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_SELECT_SEQ,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_SELECT_SEQ,
                          &impl->stmt_select_seq, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_EXISTS, &impl->stmt_exists, err);
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_EXISTS, &impl->stmt_exists, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_BOUNDS_FIRST,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_BOUNDS_FIRST,
                          &impl->stmt_bounds_first, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_BOUNDS_LAST,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_BOUNDS_LAST,
                          &impl->stmt_bounds_last, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_PAGE_UNFILTERED_ASC,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_PAGE_UNFILTERED_ASC,
                          &impl->stmt_page_asc, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_PAGE_UNFILTERED_DESC,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_PAGE_UNFILTERED_DESC,
                          &impl->stmt_page_desc, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_REDACT, &impl->stmt_redact, err);
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_REDACT, &impl->stmt_redact, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_TRIM_BOUNDARY,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_TRIM_BOUNDARY,
                          &impl->stmt_trim_boundary, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_TRIM_PREFIX,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_TRIM_PREFIX,
                          &impl->stmt_trim_prefix, err);
     if (status != XMP_OK) {
         goto fail;
     }
-    status = prepare_one(impl->write_db, SQL_DELETE_ARCHIVE,
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_DELETE_ARCHIVE,
                          &impl->stmt_delete_archive, err);
     if (status != XMP_OK) {
         goto fail;
@@ -168,15 +154,6 @@ void xmp_sqlite_finalize_archive(xmp_sqlite_impl *impl)
     impl->stmt_delete_archive = NULL;
 }
 
-static xmp_status bind_rc(sqlite3_stmt *stmt, int rc, xmp_error *err)
-{
-    if (rc == SQLITE_OK) {
-        return XMP_OK;
-    }
-    xmp_stmt_reset(stmt);
-    return xmp_sqlite_map_rc(err, rc);
-}
-
 xmp_status xmp_sqlite_new_uid(xmp_persistence *p, char out[XMP_UID_BUF],
                               xmp_error *err)
 {
@@ -200,44 +177,6 @@ xmp_status xmp_sqlite_new_uid(xmp_persistence *p, char out[XMP_UID_BUF],
     }
     *dst = '\0';
     return XMP_OK;
-}
-
-static xmp_status acquire_stmt(xmp_sqlite_txn *state,
-                               sqlite3_stmt *write_stmt, const char *sql,
-                               sqlite3_stmt **out, bool *owned,
-                               xmp_error *err)
-{
-    *out = NULL;
-    *owned = false;
-    if (state->is_write) {
-        if (!write_stmt) {
-            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-        }
-        xmp_stmt_reset(write_stmt);
-        *out = write_stmt;
-        return XMP_OK;
-    }
-    sqlite3_stmt *stmt = NULL;
-    int rc = sqlite3_prepare_v2(state->db, sql, -1, &stmt, NULL);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
-        return xmp_sqlite_map_rc(err, rc);
-    }
-    *out = stmt;
-    *owned = true;
-    return XMP_OK;
-}
-
-static void release_stmt(sqlite3_stmt *stmt, bool owned)
-{
-    if (!stmt) {
-        return;
-    }
-    if (owned) {
-        sqlite3_finalize(stmt);
-    } else {
-        xmp_stmt_reset(stmt);
-    }
 }
 
 xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
@@ -277,7 +216,7 @@ xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
 
     sqlite3_stmt *stmt = impl->stmt_ts_max;
     xmp_stmt_reset(stmt);
-    status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
     if (status != XMP_OK) {
         return status;
     }
@@ -306,53 +245,53 @@ xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
         entry->kind == XMP_KIND_GROUPCHAT ? "groupchat" : "chat";
     int base = text_order ? 1 : 0;
     if (text_order) {
-        status = bind_rc(
+        status = xmp_sqlite_bind_rc(
             stmt, xmp_sqlite_bind_order(stmt, 1, &key, impl->order_kind), err);
     }
     if (status == XMP_OK) {
-        status = bind_rc(stmt, xmp_bind_text(stmt, base + 1, uid), err);
+        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, base + 1, uid), err);
     }
     if (status == XMP_OK) {
-        status = bind_rc(stmt, xmp_bind_text(stmt, base + 2, archive), err);
+        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, base + 2, archive), err);
     }
     if (status == XMP_OK) {
-        status = bind_rc(stmt, sqlite3_bind_int64(stmt, base + 3, ts_eff), err);
+        status = xmp_sqlite_bind_rc(stmt, sqlite3_bind_int64(stmt, base + 3, ts_eff), err);
     }
     if (status == XMP_OK) {
-        status = bind_rc(stmt, xmp_bind_text(stmt, base + 4, entry->with_jid),
+        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, base + 4, entry->with_jid),
                          err);
     }
     if (status == XMP_OK) {
-        status = bind_rc(stmt, xmp_bind_text(stmt, base + 5, kind), err);
+        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, base + 5, kind), err);
     }
     if (status == XMP_OK) {
         if (entry->body) {
             status =
-                bind_rc(stmt, xmp_bind_text(stmt, base + 6, entry->body), err);
+                xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, base + 6, entry->body), err);
         } else {
-            status = bind_rc(stmt, sqlite3_bind_null(stmt, base + 6), err);
+            status = xmp_sqlite_bind_rc(stmt, sqlite3_bind_null(stmt, base + 6), err);
         }
     }
     if (status == XMP_OK) {
-        status = bind_rc(stmt,
+        status = xmp_sqlite_bind_rc(stmt,
                          xmp_bind_blob(stmt, base + 7, entry->stanza.data,
                                        entry->stanza.len),
                          err);
     }
     if (status == XMP_OK) {
         if (entry->mirror_of) {
-            status = bind_rc(
+            status = xmp_sqlite_bind_rc(
                 stmt, xmp_bind_text(stmt, base + 8, entry->mirror_of->archive),
                 err);
             if (status == XMP_OK) {
-                status = bind_rc(
+                status = xmp_sqlite_bind_rc(
                     stmt,
                     xmp_bind_text(stmt, base + 9, entry->mirror_of->uid), err);
             }
         } else {
-            status = bind_rc(stmt, sqlite3_bind_null(stmt, base + 8), err);
+            status = xmp_sqlite_bind_rc(stmt, sqlite3_bind_null(stmt, base + 8), err);
             if (status == XMP_OK) {
-                status = bind_rc(stmt, sqlite3_bind_null(stmt, base + 9), err);
+                status = xmp_sqlite_bind_rc(stmt, sqlite3_bind_null(stmt, base + 9), err);
             }
         }
     }
@@ -376,7 +315,7 @@ xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
 
     stmt = impl->stmt_uid_lookup;
     xmp_stmt_reset(stmt);
-    status = bind_rc(stmt, xmp_bind_text(stmt, 1, uid), err);
+    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, uid), err);
     if (status != XMP_OK) {
         return status;
     }
@@ -424,7 +363,7 @@ xmp_status xmp_sqlite_exists(xmp_txn *tx, const char *archive, const char *uid,
     sqlite3_stmt *stmt = NULL;
     bool owned = false;
     xmp_status status =
-        acquire_stmt(state, write_stmt, SQL_EXISTS, &stmt, &owned, err);
+        xmp_sqlite_acquire_stmt(state, write_stmt, SQL_EXISTS, &stmt, &owned, err);
     if (status != XMP_OK) {
         return status;
     }
@@ -433,7 +372,7 @@ xmp_status xmp_sqlite_exists(xmp_txn *tx, const char *archive, const char *uid,
         rc = xmp_bind_text(stmt, 2, uid);
     }
     if (rc != SQLITE_OK) {
-        release_stmt(stmt, owned);
+        xmp_sqlite_release_stmt(stmt, owned);
         return xmp_sqlite_map_rc(err, rc);
     }
     rc = sqlite3_step(stmt);
@@ -446,7 +385,7 @@ xmp_status xmp_sqlite_exists(xmp_txn *tx, const char *archive, const char *uid,
     } else {
         status = xmp_sqlite_map_rc(err, rc);
     }
-    release_stmt(stmt, owned);
+    xmp_sqlite_release_stmt(stmt, owned);
     if (status != XMP_OK) {
         *exists = false;
     }
@@ -477,9 +416,9 @@ xmp_status xmp_sqlite_redact(xmp_txn *tx, const char *archive, const char *uid,
 
     sqlite3_stmt *stmt = impl->stmt_redact;
     xmp_stmt_reset(stmt);
-    status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
     if (status == XMP_OK) {
-        status = bind_rc(stmt, xmp_bind_text(stmt, 2, uid), err);
+        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 2, uid), err);
     }
     if (status != XMP_OK) {
         return status;
@@ -493,9 +432,9 @@ xmp_status xmp_sqlite_redact(xmp_txn *tx, const char *archive, const char *uid,
 
     stmt = impl->stmt_exists;
     xmp_stmt_reset(stmt);
-    status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
     if (status == XMP_OK) {
-        status = bind_rc(stmt, xmp_bind_text(stmt, 2, uid), err);
+        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 2, uid), err);
     }
     if (status != XMP_OK) {
         return status;
@@ -528,7 +467,7 @@ static xmp_status run_delete_archive(xmp_sqlite_txn *state,
     }
     xmp_stmt_reset(stmt);
     xmp_status status =
-        bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+        xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
     if (status != XMP_OK) {
         return status;
     }
@@ -567,9 +506,9 @@ xmp_status xmp_sqlite_trim(xmp_txn *tx, const char *archive,
 
     sqlite3_stmt *stmt = impl->stmt_trim_boundary;
     xmp_stmt_reset(stmt);
-    status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
     if (status == XMP_OK) {
-        status = bind_rc(stmt, sqlite3_bind_int64(stmt, 2, keep_since), err);
+        status = xmp_sqlite_bind_rc(stmt, sqlite3_bind_int64(stmt, 2, keep_since), err);
     }
     if (status != XMP_OK) {
         return status;
@@ -593,9 +532,9 @@ xmp_status xmp_sqlite_trim(xmp_txn *tx, const char *archive,
 
     stmt = impl->stmt_trim_prefix;
     xmp_stmt_reset(stmt);
-    status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
     if (status == XMP_OK) {
-        status = bind_rc(
+        status = xmp_sqlite_bind_rc(
             stmt, xmp_sqlite_bind_order(stmt, 2, &boundary, impl->order_kind),
             err);
     }
@@ -644,13 +583,13 @@ static xmp_status read_bound(xmp_sqlite_txn *state, sqlite3_stmt *write_stmt,
     sqlite3_stmt *stmt = NULL;
     bool owned = false;
     xmp_status status =
-        acquire_stmt(state, write_stmt, sql, &stmt, &owned, err);
+        xmp_sqlite_acquire_stmt(state, write_stmt, sql, &stmt, &owned, err);
     if (status != XMP_OK) {
         return status;
     }
     int rc = xmp_bind_text(stmt, 1, archive);
     if (rc != SQLITE_OK) {
-        release_stmt(stmt, owned);
+        xmp_sqlite_release_stmt(stmt, owned);
         return xmp_sqlite_map_rc(err, rc);
     }
     rc = sqlite3_step(stmt);
@@ -658,7 +597,7 @@ static xmp_status read_bound(xmp_sqlite_txn *state, sqlite3_stmt *write_stmt,
         const unsigned char *text = sqlite3_column_text(stmt, 0);
         int bytes = sqlite3_column_bytes(stmt, 0);
         if (!text || bytes != XMP_UID_LEN) {
-            release_stmt(stmt, owned);
+            xmp_sqlite_release_stmt(stmt, owned);
             return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
         memcpy(uid_out, text, XMP_UID_LEN);
@@ -671,7 +610,7 @@ static xmp_status read_bound(xmp_sqlite_txn *state, sqlite3_stmt *write_stmt,
     } else {
         status = xmp_sqlite_map_rc(err, rc);
     }
-    release_stmt(stmt, owned);
+    xmp_sqlite_release_stmt(stmt, owned);
     return status;
 }
 
@@ -733,7 +672,7 @@ static xmp_status resolve_seq(xmp_sqlite_txn *state, xmp_sqlite_impl *impl,
     sqlite3_stmt *stmt = NULL;
     bool owned = false;
     xmp_status status =
-        acquire_stmt(state, write_stmt, SQL_SELECT_SEQ, &stmt, &owned, err);
+        xmp_sqlite_acquire_stmt(state, write_stmt, SQL_SELECT_SEQ, &stmt, &owned, err);
     if (status != XMP_OK) {
         return status;
     }
@@ -742,7 +681,7 @@ static xmp_status resolve_seq(xmp_sqlite_txn *state, xmp_sqlite_impl *impl,
         rc = xmp_bind_text(stmt, 2, uid);
     }
     if (rc != SQLITE_OK) {
-        release_stmt(stmt, owned);
+        xmp_sqlite_release_stmt(stmt, owned);
         return xmp_sqlite_map_rc(err, rc);
     }
     rc = sqlite3_step(stmt);
@@ -757,7 +696,7 @@ static xmp_status resolve_seq(xmp_sqlite_txn *state, xmp_sqlite_impl *impl,
     } else {
         status = xmp_sqlite_map_rc(err, rc);
     }
-    release_stmt(stmt, owned);
+    xmp_sqlite_release_stmt(stmt, owned);
     return status;
 }
 
@@ -867,35 +806,6 @@ static xmp_status build_page_sql(const xmp_archive_query *q, bool has_fa,
         return status;
     }
     *sql_out = b.data;
-    return XMP_OK;
-}
-
-static xmp_status dup_text_column(sqlite3_stmt *stmt, int col, bool required,
-                                  char **out, xmp_error *err)
-{
-    *out = NULL;
-    if (sqlite3_column_type(stmt, col) == SQLITE_NULL) {
-        if (required) {
-            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-        }
-        return XMP_OK;
-    }
-    const unsigned char *text = sqlite3_column_text(stmt, col);
-    int bytes = sqlite3_column_bytes(stmt, col);
-    if (!text || bytes < 0) {
-        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-    }
-    size_t len = (size_t)bytes;
-    char *copy = malloc(len + 1);
-    if (!copy) {
-        xmp_err_no_memory(err);
-        return XMP_NO_MEMORY;
-    }
-    if (len != 0) {
-        memcpy(copy, text, len);
-    }
-    copy[len] = '\0';
-    *out = copy;
     return XMP_OK;
 }
 
@@ -1033,14 +943,14 @@ xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
             state->is_write
                 ? (descending ? impl->stmt_page_desc : impl->stmt_page_asc)
                 : NULL;
-        status = acquire_stmt(state, write_stmt, simple_sql, &stmt, &owned,
+        status = xmp_sqlite_acquire_stmt(state, write_stmt, simple_sql, &stmt, &owned,
                               err);
         if (status != XMP_OK) {
             goto cleanup;
         }
-        status = bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
         if (status == XMP_OK) {
-            status = bind_rc(
+            status = xmp_sqlite_bind_rc(
                 stmt, sqlite3_bind_int64(stmt, 2, (int64_t)(lim + 1)), err);
         }
         if (status != XMP_OK) {
@@ -1062,52 +972,52 @@ xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
         owned = true;
 
         int bind_idx = 1;
-        status = bind_rc(stmt, xmp_bind_text(stmt, bind_idx++, archive), err);
+        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, bind_idx++, archive), err);
         if (status == XMP_OK && q->with_jid) {
-            status = bind_rc(stmt,
+            status = xmp_sqlite_bind_rc(stmt,
                              xmp_bind_text(stmt, bind_idx++, q->with_jid), err);
         }
         if (status == XMP_OK && q->has_start) {
-            status = bind_rc(
+            status = xmp_sqlite_bind_rc(
                 stmt, sqlite3_bind_int64(stmt, bind_idx++, q->start), err);
         }
         if (status == XMP_OK && q->has_end) {
-            status = bind_rc(
+            status = xmp_sqlite_bind_rc(
                 stmt, sqlite3_bind_int64(stmt, bind_idx++, q->end), err);
         }
         for (size_t i = 0; status == XMP_OK && i < id_count; i++) {
-            status = bind_rc(
+            status = xmp_sqlite_bind_rc(
                 stmt,
                 xmp_sqlite_bind_order(stmt, bind_idx++, &id_seqs[i],
                                       impl->order_kind),
                 err);
         }
         if (status == XMP_OK && has_fa) {
-            status = bind_rc(
+            status = xmp_sqlite_bind_rc(
                 stmt,
                 xmp_sqlite_bind_order(stmt, bind_idx++, &fa, impl->order_kind),
                 err);
         }
         if (status == XMP_OK && has_fb) {
-            status = bind_rc(
+            status = xmp_sqlite_bind_rc(
                 stmt,
                 xmp_sqlite_bind_order(stmt, bind_idx++, &fb, impl->order_kind),
                 err);
         }
         if (status == XMP_OK && has_sa) {
-            status = bind_rc(
+            status = xmp_sqlite_bind_rc(
                 stmt,
                 xmp_sqlite_bind_order(stmt, bind_idx++, &sa, impl->order_kind),
                 err);
         }
         if (status == XMP_OK && has_sb) {
-            status = bind_rc(
+            status = xmp_sqlite_bind_rc(
                 stmt,
                 xmp_sqlite_bind_order(stmt, bind_idx++, &sb, impl->order_kind),
                 err);
         }
         if (status == XMP_OK) {
-            status = bind_rc(
+            status = xmp_sqlite_bind_rc(
                 stmt, sqlite3_bind_int64(stmt, bind_idx++, (int64_t)(lim + 1)),
                 err);
         }
@@ -1151,11 +1061,11 @@ xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
         memcpy(item->uid, uid_text, XMP_UID_LEN);
         item->uid[XMP_UID_LEN] = '\0';
         item->ts = sqlite3_column_int64(stmt, 1);
-        status = dup_text_column(stmt, 2, true, &item->with_jid, err);
+        status = xmp_sqlite_dup_text_column(stmt, 2, true, &item->with_jid, err);
         if (status != XMP_OK) {
             goto cleanup;
         }
-        status = dup_text_column(stmt, 3, false, &item->body, err);
+        status = xmp_sqlite_dup_text_column(stmt, 3, false, &item->body, err);
         if (status != XMP_OK) {
             goto cleanup;
         }
@@ -1196,7 +1106,7 @@ xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
 
 cleanup:
     if (stmt) {
-        release_stmt(stmt, owned);
+        xmp_sqlite_release_stmt(stmt, owned);
     }
     free(dyn_sql);
     free(id_seqs);

@@ -143,6 +143,97 @@ void xmp_stmt_reset(sqlite3_stmt *stmt)
     (void)sqlite3_clear_bindings(stmt);
 }
 
+xmp_status xmp_sqlite_bind_rc(sqlite3_stmt *stmt, int rc, xmp_error *err)
+{
+    if (rc == SQLITE_OK) {
+        return XMP_OK;
+    }
+    xmp_stmt_reset(stmt);
+    return xmp_sqlite_map_rc(err, rc);
+}
+
+xmp_status xmp_sqlite_prepare_one(sqlite3 *db, const char *sql,
+                                  sqlite3_stmt **out, xmp_error *err)
+{
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        *out = NULL;
+        return xmp_sqlite_map_rc(err, rc);
+    }
+    *out = stmt;
+    return XMP_OK;
+}
+
+xmp_status xmp_sqlite_acquire_stmt(xmp_sqlite_txn *state,
+                                   sqlite3_stmt *write_stmt, const char *sql,
+                                   sqlite3_stmt **out, bool *owned,
+                                   xmp_error *err)
+{
+    *out = NULL;
+    *owned = false;
+    if (state->is_write) {
+        if (!write_stmt) {
+            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
+        }
+        xmp_stmt_reset(write_stmt);
+        *out = write_stmt;
+        return XMP_OK;
+    }
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(state->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return xmp_sqlite_map_rc(err, rc);
+    }
+    *out = stmt;
+    *owned = true;
+    return XMP_OK;
+}
+
+void xmp_sqlite_release_stmt(sqlite3_stmt *stmt, bool owned)
+{
+    if (!stmt) {
+        return;
+    }
+    if (owned) {
+        sqlite3_finalize(stmt);
+    } else {
+        xmp_stmt_reset(stmt);
+    }
+}
+
+xmp_status xmp_sqlite_dup_text_column(sqlite3_stmt *stmt, int col,
+                                      bool required, char **out,
+                                      xmp_error *err)
+{
+    *out = NULL;
+    if (sqlite3_column_type(stmt, col) == SQLITE_NULL) {
+        if (required) {
+            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
+        }
+        return XMP_OK;
+    }
+    const unsigned char *text = sqlite3_column_text(stmt, col);
+    int bytes = sqlite3_column_bytes(stmt, col);
+    if (!text || bytes < 0) {
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
+    }
+    size_t len = (size_t)bytes;
+    char *copy = malloc(len + 1);
+    if (!copy) {
+        xmp_err_no_memory(err);
+        return XMP_NO_MEMORY;
+    }
+    if (len != 0) {
+        memcpy(copy, text, len);
+    }
+    copy[len] = '\0';
+    *out = copy;
+    return XMP_OK;
+}
+
 int xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
                           const xmp_order_key *key,
                           xmp_sqlite_order_kind kind)
