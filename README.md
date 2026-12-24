@@ -1,35 +1,221 @@
 # xmpp-persistence
 
 A C11 persistence library for XMPP message archives, room state and room
-archives, implementing the attached specification.
+archives. It implements the specification in
+[`docs/xmpp-persistence-spec.md`](docs/xmpp-persistence-spec.md): ordered
+message archives with paginated MAM queries, redaction cascade, trim and purge,
+generational room state, orphan administration and graft, behind one public
+handle/transaction API with an SQLite adapter.
 
-**Status: scaffold.** This repository currently contains the CMake project,
-license, specification and implementation plan. The persistence API is not
-implemented yet.
+**Status: implemented.** The public API, SQLite adapter and test suite are
+complete; `XMP_VERSION_STRING` is `0.1.0`.
 
 ## Layout
 
-- `include/` — public headers
-- `src/` — library sources
-- `tests/` — test suite
+- `include/xmpp_persistence.h` — public API: values, errors, transactions,
+  archive, room and administration operations
+- `include/xmpp_persistence_sqlite.h` — SQLite adapter constructor
+- `src/` — library implementation and SQLite adapter (`src/sqlite/`)
+- `third_party/sqlite/` — vendored SQLite 3.55.0 amalgamation
+- `tests/` — CTest suite
 - `docs/xmpp-persistence-spec.md` — specification (source of truth)
 - [`docs/superpowers/plans/2026-12-24-xmpp-persistence.md`](docs/superpowers/plans/2026-12-24-xmpp-persistence.md) — implementation plan
 
 ## Build
 
-Requires a C11 compiler and CMake 3.16 or newer.
+Requires a C11 compiler, CMake 3.16 or newer, and (on POSIX) a threads library.
+No system SQLite is used.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
 Options:
 
-- `XMP_BUILD_TESTS` (ON)
-- `XMP_WARNINGS` (ON)
-- `XMP_WARNINGS_AS_ERRORS` (OFF)
+- `XMP_BUILD_TESTS` (ON) — build the CTest suite
+- `XMP_WARNINGS` (ON) — `-Wall -Wextra -Wpedantic` or `/W4`
+- `XMP_WARNINGS_AS_ERRORS` (OFF) — add `-Werror` or `/WX`
+
+The suite currently registers six tests: `xmp_scaffold`, `xmp_sqlite_open`,
+`xmp_contract_sqlite`, `xmp_sqlite_helpers`, `xmp_alt_contract`, and
+`xmp_migrations_header_ascii`.
+
+## Vendored SQLite
+
+The SQLite amalgamation (`sqlite3.c`, `sqlite3.h`, `sqlite3ext.h`) is vendored
+at `third_party/sqlite/` at version **3.55.0**. Provenance (source archive URL
+and SHA-256) is recorded in `third_party/sqlite/ORIGIN.txt`. The library is
+compiled into a static target with `SQLITE_THREADSAFE=1`,
+`SQLITE_OMIT_LOAD_EXTENSION`, `SQLITE_DQS=0` and
+`SQLITE_DEFAULT_FOREIGN_KEYS=1`; SQLite warnings are suppressed only for that
+target. `sqlite3.h` is not part of the public headers.
+
+## Usage
+
+Include `xmpp_persistence.h` for the API and `xmpp_persistence_sqlite.h` for the
+SQLite adapter constructor. All operations are synchronous and do no network
+I/O. Every `out` parameter is zeroed on error, and free functions accept
+`NULL` or an already-zeroed object. `err` may be `NULL`.
+
+```c
+#include "xmpp_persistence.h"
+#include "xmpp_persistence_sqlite.h"
+
+#include <stdio.h>
+#include <string.h>
+
+int main(void)
+{
+    xmp_error err;
+    xmp_persistence *p = NULL;
+    xmp_error_clear(&err);
+
+    if (xmp_sqlite_open("server.sqlite3", &p, &err) != XMP_OK) {
+        fprintf(stderr, "open failed (%d)\n", (int)err.code);
+        return 1;
+    }
+
+    /* Claim or fetch a room and append a message in one write commit. */
+    xmp_txn *tx = NULL;
+    if (xmp_write_begin(p, &tx, &err) == XMP_OK) {
+        xmp_room room;
+        bool created = false;
+        char uid[XMP_UID_BUF];
+        xmp_append_result appended;
+        memset(&room, 0, sizeof(room));
+
+        xmp_status st = xmp_room_claim(
+            tx, "harfleur@chat.shakespeare.lit", "bard@shakespeare.lit",
+            1790000000000LL, 60000, &room, &created, &err);
+        if (st == XMP_OK && xmp_new_uid(p, uid, &err) == XMP_OK) {
+            static const char stanza[] =
+                "<message type='groupchat'><body>hello</body></message>";
+            xmp_new_message msg;
+            memset(&msg, 0, sizeof(msg));
+            msg.kind = XMP_KIND_GROUPCHAT;
+            msg.with_jid = "bard@shakespeare.lit";
+            msg.ts = 1790000000000LL;
+            msg.stanza.data = (const uint8_t *)stanza;
+            msg.stanza.len = sizeof(stanza) - 1;
+            msg.body = "hello";
+            /* room.archive is "<room bare JID>#<generation>". */
+            st = xmp_append(tx, room.archive, uid, &msg, &appended, &err);
+        }
+        if (st == XMP_OK) {
+            /* Commit before emitting or acking the stanza. */
+            (void)xmp_commit(tx, &err); /* always consumes tx */
+        } else {
+            xmp_rollback(tx);
+        }
+        xmp_room_free(&room);
+    }
+
+    /* Read a page from a snapshot; page data is heap-owned. */
+    if (xmp_read_begin(p, &tx, &err) == XMP_OK) {
+        xmp_room room;
+        bool found = false;
+        memset(&room, 0, sizeof(room));
+        if (xmp_room_get(tx, "harfleur@chat.shakespeare.lit", &room, &found,
+                         &err) == XMP_OK && found) {
+            xmp_archive_query q;
+            xmp_archive_page page;
+            memset(&q, 0, sizeof(q));
+            memset(&page, 0, sizeof(page));
+            q.limit = 50;
+            q.rsm_last_page = true;
+            if (xmp_page(tx, room.archive, &q, &page, &err) == XMP_OK) {
+                printf("%zu message(s)\n", page.count);
+                xmp_archive_page_free(&page);
+            }
+            xmp_room_free(&room);
+        }
+        xmp_rollback(tx); /* read transaction: releases the snapshot */
+    }
+
+    xmp_close(p);
+    return 0;
+}
+```
+
+Callers must commit a write transaction before emitting or acking a stanza
+(D7), and must not hold a write transaction across network I/O, an await, or a
+stream write: do the I/O outside the transaction so other writers are not
+blocked.
+
+`xmp_room_list` and `xmp_orphan_list` are the callable spellings for the
+operations whose names collide with their result typedefs; the header maps them
+to `xmp_room_list_op` / `xmp_orphan_list_op` through function-like macros.
+
+## SQLite adapter guarantees
+
+Opening a path with `xmp_sqlite_open`:
+
+- **Durability:** `journal_mode=WAL` and `synchronous=FULL`. A message is
+  treated as accepted when its write commits (D7), so a committed transaction
+  must survive power loss; WAL's default `NORMAL` could lose the last commit.
+- **Foreign keys:** `foreign_keys=ON` on every write and read connection.
+- **Busy handling:** `busy_timeout=5000` on every connection. A `SQLITE_BUSY`
+  that escapes the timeout maps to `XMP_UNAVAILABLE`; there is no retry loop
+  beyond SQLite's timeout.
+- **Single process:** an exclusive `<path>.lock` file is held for the lifetime
+  of the persistence handle. A second process (or a second open of the same
+  file in the same process) fails to open with `XMP_UNAVAILABLE`.
+- **Schema version:** `PRAGMA user_version` is `1`; a database with
+  `user_version` newer than `1` is refused with `XMP_UNAVAILABLE`. A fresh
+  database is initialized from the embedded migration in one transaction.
+- **Integrity check:** debug builds (`NDEBUG` not defined) run
+  `PRAGMA integrity_check` at open and refuse a database that does not report
+  `ok`.
+- **Transactions:** one serialized write connection (`BEGIN IMMEDIATE`, guarded
+  by a mutex) and a per-read-transaction read-only connection with one snapshot
+  (`BEGIN DEFERRED`, `query_only=ON`). Write operations called inside a read
+  transaction return `XMP_INVALID_ARGUMENT` and mutate nothing.
+- **Files:** WAL mode creates `<path>-wal` and `<path>-shm` beside the database
+  file; keep them together with `<path>.lock` managed by the library.
+
+## Limits and behavior notes
+
+- **No automatic retention:** nothing trims or purges on a timer. `xmp_trim`
+  and `xmp_purge_archive` are primitives a job or admin path can call.
+- **Room archives are generational:** a room's archive id is
+  `<room bare JID>#<decimal generation>`. `xmp_room_destroy` and
+  `xmp_room_sweep_expired` delete room state only; the generation's message
+  rows and mirror rows survive as **orphans** under the old archive id, and the
+  per-JID generation high-water mark is never reset. A later `xmp_room_claim`
+  starts an empty archive at the next generation. Orphans are listed by
+  `xmp_orphan_list`, deleted with `xmp_orphan_delete`, or reattached to the
+  live room with `xmp_room_graft` (which preserves stored timestamps, so a
+  grafted archive is ordered by archive order and may be timestamp
+  non-monotonic).
+- **Redaction keeps rows:** `xmp_redact` clears `stanza` and `body` on the
+  named row and cascades to mirror rows that reference it, but keeps the row
+  with its `uid`, `ts` and `with_jid`. The uid remains usable as a cursor and
+  in filters; `stanza.data == NULL` on a page item means the row is redacted.
+- **Page size:** `xmp_page` requires a non-zero `limit` and clamps it to
+  `XMP_MAX_PAGE` (1000). `xmp_append` requires a non-empty stanza blob
+  (`stanza.len > 0`).
+- **Configuration readback:** `xmp_room_get_config` reads a room's stored
+  configuration fields ordered by `var`. `FORM_TYPE` is not stored as a
+  configuration variable; a missing room is `XMP_NOT_FOUND` (`room`), and an
+  existing room with no fields returns an empty list.
+- **UID format:** canonical lower-case UUIDv4 text, 36 characters
+  (`8-4-4-4-12`, version nibble `4`, variant `8..b`), stored in
+  `char[XMP_UID_BUF]` (37 bytes). `xmp_new_uid` generates them; malformed input
+  is `XMP_INVALID_ARGUMENT`, while a well-formed id not present in the archive
+  is `XMP_NOT_FOUND`.
+- **Archive id format:** a user archive id is the account's canonical bare JID;
+  a room archive id is `<room bare JID>#<decimal generation>`. Archive ids are
+  opaque to callers and are never parsed back; the generation never appears on
+  the wire (stanza-id `by` stays the room's bare JID).
+- **No cross-archive caller queries:** `xmp_page`, `xmp_bounds`, `xmp_exists`,
+  `xmp_redact`, `xmp_trim` and `xmp_purge_archive` operate on one archive.
+  Administration operations (`xmp_orphan_list`, `xmp_orphan_delete`,
+  `xmp_room_graft`) are the deliberate exception: they enumerate or re-key
+  room archives by `(room, generation)`, not by parsing archive ids.
+- **Deliberately not persisted:** occupant lists, session state, ack counters,
+  replay buffers, resumption timers and S2S queues live outside this library.
 
 ## License
 
