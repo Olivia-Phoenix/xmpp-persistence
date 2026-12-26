@@ -167,4 +167,14 @@ if(XMP_BUILD_TESTS)
     endif()
     add_dependencies(test_sqlite_helpers xmp_crash_writer xmp_lock_probe)
     add_test(NAME xmp_sqlite_helpers COMMAND test_sqlite_helpers)
+
+    add_executable(test_internal tests/test_internal.c)
+    target_link_libraries(test_internal PRIVATE xmpp_persistence xmpp_sqlite)
+    target_include_directories(test_internal PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(NOT WIN32)
+        target_link_libraries(test_internal PRIVATE Threads::Threads)
+    endif()
+    add_test(NAME xmp_internal COMMAND test_internal)
 endif()

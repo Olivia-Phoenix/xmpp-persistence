@@ -104,6 +104,10 @@ struct xmp_txn {
 char *xmp_strdup(const char *s);
 void *xmp_memdup(const void *data, size_t len);
 bool xmp_uid_valid(const char *uid);
+/* Builds the room archive id "<room>#<decimal generation>" (D23) into a
+ * malloc-owned NUL-terminated string. On failure *out is NULL. */
+xmp_status xmp_format_archive(const char *room, int64_t generation,
+                              char **out, xmp_error *err);
 void xmp_err_set(xmp_error *err, xmp_status code);
 void xmp_err_not_found(xmp_error *err, xmp_not_found_kind kind, const char *id);
 void xmp_err_no_memory(xmp_error *err);

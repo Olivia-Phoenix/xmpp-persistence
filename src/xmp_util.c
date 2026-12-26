@@ -1,5 +1,7 @@
 #include "xmp_internal.h"
 
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -58,6 +60,31 @@ bool xmp_uid_valid(const char *uid)
         }
     }
     return uid[XMP_UID_LEN] == '\0';
+}
+
+xmp_status xmp_format_archive(const char *room, int64_t generation,
+                              char **out, xmp_error *err)
+{
+    *out = NULL;
+    size_t room_len = strlen(room);
+    if (room_len > SIZE_MAX - 32) {
+        xmp_err_no_memory(err);
+        return XMP_NO_MEMORY;
+    }
+    size_t size = room_len + 1 + 20 + 1;
+    char *buf = malloc(size);
+    if (!buf) {
+        xmp_err_no_memory(err);
+        return XMP_NO_MEMORY;
+    }
+    int n = snprintf(buf, size, "%s#%lld", room, (long long)generation);
+    if (n < 0 || (size_t)n >= size) {
+        free(buf);
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    *out = buf;
+    return XMP_OK;
 }
 
 void xmp_err_set(xmp_error *err, xmp_status code)

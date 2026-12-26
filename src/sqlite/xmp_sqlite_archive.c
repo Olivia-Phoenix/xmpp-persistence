@@ -574,6 +574,19 @@ xmp_status xmp_sqlite_purge_archive(xmp_txn *tx, const char *archive,
     return run_delete_archive(state, impl, archive, deleted, err);
 }
 
+static bool read_uid_column(sqlite3_stmt *stmt, int col,
+                            char out[XMP_UID_BUF])
+{
+    const unsigned char *text = sqlite3_column_text(stmt, col);
+    int bytes = sqlite3_column_bytes(stmt, col);
+    if (!text || bytes != XMP_UID_LEN) {
+        return false;
+    }
+    memcpy(out, text, XMP_UID_LEN);
+    out[XMP_UID_LEN] = '\0';
+    return true;
+}
+
 static xmp_status read_bound(xmp_sqlite_txn *state, sqlite3_stmt *write_stmt,
                              const char *sql, const char *archive,
                              char uid_out[XMP_UID_BUF], int64_t *ts_out,
@@ -594,14 +607,10 @@ static xmp_status read_bound(xmp_sqlite_txn *state, sqlite3_stmt *write_stmt,
     }
     rc = sqlite3_step(stmt);
     if (rc == SQLITE_ROW) {
-        const unsigned char *text = sqlite3_column_text(stmt, 0);
-        int bytes = sqlite3_column_bytes(stmt, 0);
-        if (!text || bytes != XMP_UID_LEN) {
+        if (!read_uid_column(stmt, 0, uid_out)) {
             xmp_sqlite_release_stmt(stmt, owned);
             return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
-        memcpy(uid_out, text, XMP_UID_LEN);
-        uid_out[XMP_UID_LEN] = '\0';
         *ts_out = sqlite3_column_int64(stmt, 1);
         *has_row = true;
         status = XMP_OK;
@@ -1052,14 +1061,10 @@ xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
         xmp_archived_message *item = &out->items[idx];
         out->count = idx + 1;
 
-        const unsigned char *uid_text = sqlite3_column_text(stmt, 0);
-        int uid_bytes = sqlite3_column_bytes(stmt, 0);
-        if (!uid_text || uid_bytes != XMP_UID_LEN) {
+        if (!read_uid_column(stmt, 0, item->uid)) {
             status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
             goto cleanup;
         }
-        memcpy(item->uid, uid_text, XMP_UID_LEN);
-        item->uid[XMP_UID_LEN] = '\0';
         item->ts = sqlite3_column_int64(stmt, 1);
         status = xmp_sqlite_dup_text_column(stmt, 2, true, &item->with_jid, err);
         if (status != XMP_OK) {

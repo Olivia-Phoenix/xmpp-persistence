@@ -1,22 +1,26 @@
 #include "xmp_sqlite_internal.h"
 
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define SQL_ADMIN_ORPHAN_LIST                                                  \
-    "SELECT g.jid, g.generation, COUNT(m.seq),\n"                              \
-    "       (SELECT ts FROM messages WHERE archive = g.jid || '#' || g.generation\n" \
+    "WITH orphan_gen AS (\n"                                                   \
+    "  SELECT g.jid AS jid, g.generation AS generation,\n"                     \
+    "         g.jid || '#' || g.generation AS archive\n"                       \
+    "  FROM room_generations g\n"                                              \
+    "  LEFT JOIN rooms r ON r.jid = g.jid\n"                                   \
+    "  WHERE g.generation <> COALESCE(r.generation, 0)\n"                      \
+    ")\n"                                                                      \
+    "SELECT o.jid, o.generation, COUNT(m.seq),\n"                              \
+    "       (SELECT ts FROM messages WHERE archive = o.archive\n"              \
     "         ORDER BY seq ASC LIMIT 1),\n"                                    \
-    "       (SELECT ts FROM messages WHERE archive = g.jid || '#' || g.generation\n" \
+    "       (SELECT ts FROM messages WHERE archive = o.archive\n"              \
     "         ORDER BY seq DESC LIMIT 1)\n"                                    \
-    "FROM room_generations g\n"                                                \
-    "LEFT JOIN rooms r ON r.jid = g.jid\n"                                     \
-    "JOIN messages m ON m.archive = g.jid || '#' || g.generation\n"            \
-    "WHERE g.generation <> COALESCE(r.generation, 0)\n"                        \
-    "GROUP BY g.jid, g.generation\n"                                           \
-    "ORDER BY g.jid, g.generation"
+    "FROM orphan_gen o\n"                                                      \
+    "JOIN messages m ON m.archive = o.archive\n"                               \
+    "GROUP BY o.jid, o.generation\n"                                           \
+    "ORDER BY o.jid, o.generation"
 #define SQL_ADMIN_LEDGER_SELECT                                                \
     "SELECT 1 FROM room_generations WHERE jid = ?1 AND generation = ?2 LIMIT 1"
 #define SQL_ADMIN_LIVE_SELECT "SELECT generation FROM rooms WHERE jid = ?1"
@@ -86,30 +90,6 @@ void xmp_sqlite_finalize_admin(xmp_sqlite_impl *impl)
     impl->stmt_admin_graft_move = NULL;
     sqlite3_finalize(impl->stmt_admin_graft_mirrors);
     impl->stmt_admin_graft_mirrors = NULL;
-}
-
-static xmp_status format_archive(const char *room, int64_t generation,
-                                 char **out, xmp_error *err)
-{
-    *out = NULL;
-    size_t room_len = strlen(room);
-    if (room_len > SIZE_MAX - 32) {
-        xmp_err_no_memory(err);
-        return XMP_NO_MEMORY;
-    }
-    size_t size = room_len + 1 + 20 + 1;
-    char *buf = malloc(size);
-    if (!buf) {
-        xmp_err_no_memory(err);
-        return XMP_NO_MEMORY;
-    }
-    int n = snprintf(buf, size, "%s#%lld", room, (long long)generation);
-    if (n < 0 || (size_t)n >= size) {
-        free(buf);
-        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-    }
-    *out = buf;
-    return XMP_OK;
 }
 
 xmp_status xmp_sqlite_orphan_list(xmp_txn *tx, xmp_orphan_list *out,
@@ -191,8 +171,8 @@ xmp_status xmp_sqlite_orphan_list(xmp_txn *tx, xmp_orphan_list *out,
         item->messages = sqlite3_column_int64(stmt, 2);
         item->first_ts = sqlite3_column_int64(stmt, 3);
         item->last_ts = sqlite3_column_int64(stmt, 4);
-        status = format_archive(item->room, item->generation, &item->archive,
-                                err);
+        status = xmp_format_archive(item->room, item->generation,
+                                    &item->archive, err);
         if (status != XMP_OK) {
             goto cleanup;
         }
@@ -295,7 +275,7 @@ xmp_status xmp_sqlite_orphan_delete(xmp_txn *tx, const char *room,
     }
 
     char *archive = NULL;
-    status = format_archive(room, generation, &archive, err);
+    status = xmp_format_archive(room, generation, &archive, err);
     if (status != XMP_OK) {
         return status;
     }
@@ -361,7 +341,7 @@ xmp_status xmp_sqlite_room_graft(xmp_txn *tx, const char *room,
     }
 
     char *old_archive = NULL;
-    status = format_archive(room, generation, &old_archive, err);
+    status = xmp_format_archive(room, generation, &old_archive, err);
     if (status != XMP_OK) {
         return status;
     }
@@ -390,7 +370,7 @@ xmp_status xmp_sqlite_room_graft(xmp_txn *tx, const char *room,
     }
 
     char *target = NULL;
-    status = format_archive(room, live, &target, err);
+    status = xmp_format_archive(room, live, &target, err);
     if (status != XMP_OK) {
         free(old_archive);
         return status;

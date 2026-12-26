@@ -1,7 +1,6 @@
 #include "xmp_sqlite_internal.h"
 
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -271,6 +270,25 @@ void xmp_sqlite_finalize_room(xmp_sqlite_impl *impl)
     impl->stmt_role_list = NULL;
 }
 
+static bool parse_room_state(sqlite3_stmt *stmt, int col,
+                             xmp_room_state *out)
+{
+    const unsigned char *text = sqlite3_column_text(stmt, col);
+    int bytes = sqlite3_column_bytes(stmt, col);
+    if (!text) {
+        return false;
+    }
+    if (bytes == 6 && memcmp(text, "locked", 6) == 0) {
+        *out = XMP_ROOM_LOCKED;
+        return true;
+    }
+    if (bytes == 6 && memcmp(text, "active", 6) == 0) {
+        *out = XMP_ROOM_ACTIVE;
+        return true;
+    }
+    return false;
+}
+
 static xmp_status read_room_row(sqlite3_stmt *stmt, xmp_room *out,
                                 xmp_error *err)
 {
@@ -284,33 +302,14 @@ static xmp_status read_room_row(sqlite3_stmt *stmt, xmp_room *out,
         status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         goto fail;
     }
-    if (sqlite3_column_type(stmt, 2) == SQLITE_NULL) {
+    if (!parse_room_state(stmt, 2, &out->state)) {
         status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         goto fail;
     }
-    const unsigned char *state_text = sqlite3_column_text(stmt, 2);
-    int state_bytes = sqlite3_column_bytes(stmt, 2);
-    if (!state_text) {
-        status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
+    status = xmp_format_archive(out->jid, generation, &out->archive, err);
+    if (status != XMP_OK) {
         goto fail;
     }
-    if (state_bytes == 6 && memcmp(state_text, "locked", 6) == 0) {
-        out->state = XMP_ROOM_LOCKED;
-    } else if (state_bytes == 6 && memcmp(state_text, "active", 6) == 0) {
-        out->state = XMP_ROOM_ACTIVE;
-    } else {
-        status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-        goto fail;
-    }
-    size_t archive_size = strlen(out->jid) + 1 + 20 + 1;
-    out->archive = malloc(archive_size);
-    if (!out->archive) {
-        xmp_err_no_memory(err);
-        status = XMP_NO_MEMORY;
-        goto fail;
-    }
-    snprintf(out->archive, archive_size, "%s#%lld", out->jid,
-             (long long)generation);
     status = xmp_sqlite_dup_text_column(stmt, 3, false, &out->subject, err);
     if (status != XMP_OK) {
         goto fail;
@@ -837,16 +836,10 @@ static xmp_status fetch_room_state(xmp_sqlite_impl *impl, const char *jid,
     }
     int rc = sqlite3_step(stmt);
     if (rc == SQLITE_ROW) {
-        const unsigned char *text = sqlite3_column_text(stmt, 0);
-        int bytes = sqlite3_column_bytes(stmt, 0);
-        if (!text) {
-            status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-        } else if (bytes == 6 && memcmp(text, "locked", 6) == 0) {
+        xmp_room_state state;
+        if (parse_room_state(stmt, 0, &state)) {
             *found = true;
-            *is_active = false;
-        } else if (bytes == 6 && memcmp(text, "active", 6) == 0) {
-            *found = true;
-            *is_active = true;
+            *is_active = state == XMP_ROOM_ACTIVE;
         } else {
             status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
         }
