@@ -98,10 +98,14 @@ xmp_status xmp_sqlite_exec(sqlite3 *db, const char *sql, xmp_error *err);
 xmp_status xmp_sqlite_fail(xmp_error *err, xmp_status code);
 xmp_status xmp_sqlite_require_write(xmp_txn *tx, xmp_sqlite_txn **state,
                                     xmp_error *err);
-int xmp_bind_text(sqlite3_stmt *stmt, int idx, const char *s);
-int xmp_bind_blob(sqlite3_stmt *stmt, int idx, const void *data, size_t len);
+xmp_status xmp_sqlite_bind_text(sqlite3_stmt *stmt, int idx, const char *s,
+                                xmp_error *err);
+xmp_status xmp_sqlite_bind_blob(sqlite3_stmt *stmt, int idx, const void *data,
+                                size_t len, xmp_error *err);
+xmp_status xmp_sqlite_bind_int64(sqlite3_stmt *stmt, int idx, int64_t value,
+                                 xmp_error *err);
+xmp_status xmp_sqlite_bind_null(sqlite3_stmt *stmt, int idx, xmp_error *err);
 void xmp_stmt_reset(sqlite3_stmt *stmt);
-xmp_status xmp_sqlite_bind_rc(sqlite3_stmt *stmt, int rc, xmp_error *err);
 xmp_status xmp_sqlite_prepare_one(sqlite3 *db, const char *sql,
                                   sqlite3_stmt **out, xmp_error *err);
 xmp_status xmp_sqlite_acquire_stmt(xmp_sqlite_txn *state,
@@ -113,9 +117,9 @@ xmp_status xmp_sqlite_dup_text_column(sqlite3_stmt *stmt, int col,
                                       bool required, char **out,
                                       xmp_error *err);
 
-int xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
-                          const xmp_order_key *key,
-                          xmp_sqlite_order_kind kind);
+xmp_status xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
+                                 const xmp_order_key *key,
+                                 xmp_sqlite_order_kind kind, xmp_error *err);
 void xmp_sqlite_column_order(sqlite3_stmt *st, int col,
                              xmp_sqlite_order_kind kind, xmp_order_key *out);
 xmp_status xmp_sqlite_alloc_order(xmp_sqlite_impl *impl, xmp_order_key *out,

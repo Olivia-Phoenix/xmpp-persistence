@@ -187,10 +187,9 @@ static xmp_status admin_guard_archive(xmp_sqlite_impl *impl,
     }
     sqlite3_stmt *stmt = impl->stmt_admin_ledger_select;
     xmp_stmt_reset(stmt);
-    xmp_status status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, room), err);
+    xmp_status status = xmp_sqlite_bind_text(stmt, 1, room, err);
     if (status == XMP_OK) {
-        status =
-            xmp_sqlite_bind_rc(stmt, sqlite3_bind_int64(stmt, 2, generation), err);
+        status = xmp_sqlite_bind_int64(stmt, 2, generation, err);
     }
     if (status != XMP_OK) {
         return status;
@@ -217,7 +216,7 @@ static xmp_status admin_live_generation(xmp_sqlite_impl *impl,
     *generation = 0;
     sqlite3_stmt *stmt = impl->stmt_admin_live_select;
     xmp_stmt_reset(stmt);
-    xmp_status status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, room), err);
+    xmp_status status = xmp_sqlite_bind_text(stmt, 1, room, err);
     if (status != XMP_OK) {
         return status;
     }
@@ -289,7 +288,7 @@ xmp_status xmp_sqlite_orphan_delete(xmp_txn *tx, const char *room,
 
     sqlite3_stmt *stmt = impl->stmt_admin_orphan_delete;
     xmp_stmt_reset(stmt);
-    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, archive), err);
+    status = xmp_sqlite_bind_text(stmt, 1, archive, err);
     free(archive);
     if (status != XMP_OK) {
         return status;
@@ -374,9 +373,9 @@ xmp_status xmp_sqlite_room_graft(xmp_txn *tx, const char *room,
 
     sqlite3_stmt *stmt = impl->stmt_admin_graft_move;
     xmp_stmt_reset(stmt);
-    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, target), err);
+    status = xmp_sqlite_bind_text(stmt, 1, target, err);
     if (status == XMP_OK) {
-        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 2, old_archive), err);
+        status = xmp_sqlite_bind_text(stmt, 2, old_archive, err);
     }
     if (status != XMP_OK) {
         goto rollback;
@@ -392,9 +391,9 @@ xmp_status xmp_sqlite_room_graft(xmp_txn *tx, const char *room,
 
     stmt = impl->stmt_admin_graft_mirrors;
     xmp_stmt_reset(stmt);
-    status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 1, target), err);
+    status = xmp_sqlite_bind_text(stmt, 1, target, err);
     if (status == XMP_OK) {
-        status = xmp_sqlite_bind_rc(stmt, xmp_bind_text(stmt, 2, old_archive), err);
+        status = xmp_sqlite_bind_text(stmt, 2, old_archive, err);
     }
     if (status != XMP_OK) {
         goto rollback;

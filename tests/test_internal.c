@@ -4,6 +4,7 @@
 
 #include "test_support.h"
 #include "xmp_internal.h"
+#include "sqlite/xmp_sqlite_internal.h"
 
 static int test_format_archive(void)
 {
@@ -77,9 +78,63 @@ static int test_grow_array(void)
     return 0;
 }
 
+static int test_bind_wrappers(void)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *stmt = NULL;
+    xmp_error e;
+    const unsigned char blob[3] = {1, 2, 3};
+
+    XMP_CHECK(sqlite3_open(":memory:", &db) == SQLITE_OK);
+    XMP_CHECK(sqlite3_prepare_v2(db, "SELECT ?1, ?2, ?3, ?4", -1, &stmt,
+                                 NULL) == SQLITE_OK);
+
+    xmp_error_clear(&e);
+    XMP_CHECK(xmp_sqlite_bind_text(stmt, 1, "abc", &e) == XMP_OK);
+    XMP_CHECK(xmp_sqlite_bind_int64(stmt, 2, -7, &e) == XMP_OK);
+    XMP_CHECK(xmp_sqlite_bind_null(stmt, 3, &e) == XMP_OK);
+    XMP_CHECK(xmp_sqlite_bind_blob(stmt, 4, blob, sizeof blob, &e) == XMP_OK);
+    XMP_CHECK(sqlite3_step(stmt) == SQLITE_ROW);
+    XMP_CHECK(sqlite3_column_type(stmt, 0) == SQLITE_TEXT &&
+              strcmp((const char *)sqlite3_column_text(stmt, 0), "abc") == 0);
+    XMP_CHECK(sqlite3_column_int64(stmt, 1) == -7);
+    XMP_CHECK(sqlite3_column_type(stmt, 2) == SQLITE_NULL);
+    XMP_CHECK(sqlite3_column_bytes(stmt, 3) == 3 &&
+              memcmp(sqlite3_column_blob(stmt, 3), blob, 3) == 0);
+
+    /* Failure resets and clears bindings: after an out-of-range bind fails
+     * with XMP_UNAVAILABLE, the next step sees all-NULL parameters. */
+    xmp_stmt_reset(stmt);
+    xmp_error_clear(&e);
+    XMP_CHECK(xmp_sqlite_bind_text(stmt, 1, "abc", &e) == XMP_OK);
+    xmp_error_clear(&e);
+    XMP_CHECK(xmp_sqlite_bind_text(stmt, 9, "x", &e) == XMP_UNAVAILABLE);
+    XMP_CHECK(e.code == XMP_UNAVAILABLE);
+    XMP_CHECK(sqlite3_step(stmt) == SQLITE_ROW);
+    XMP_CHECK(sqlite3_column_type(stmt, 0) == SQLITE_NULL);
+    XMP_CHECK(sqlite3_column_type(stmt, 3) == SQLITE_NULL);
+
+    /* NULL text binds SQL NULL. */
+    xmp_stmt_reset(stmt);
+    xmp_error_clear(&e);
+    XMP_CHECK(xmp_sqlite_bind_text(stmt, 1, NULL, &e) == XMP_OK);
+    XMP_CHECK(sqlite3_step(stmt) == SQLITE_ROW);
+    XMP_CHECK(sqlite3_column_type(stmt, 0) == SQLITE_NULL);
+
+    /* NULL statement maps to XMP_INVALID_ARGUMENT. */
+    xmp_error_clear(&e);
+    XMP_CHECK(xmp_sqlite_bind_text(NULL, 1, "x", &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(e.code == XMP_INVALID_ARGUMENT);
+
+    (void)sqlite3_finalize(stmt);
+    XMP_CHECK(sqlite3_close(db) == SQLITE_OK);
+    return 0;
+}
+
 int main(void)
 {
     if (test_format_archive() != 0) return 1;
     if (test_grow_array() != 0) return 1;
+    if (test_bind_wrappers() != 0) return 1;
     return 0;
 }

@@ -130,29 +130,45 @@ xmp_status xmp_sqlite_require_write(xmp_txn *tx, xmp_sqlite_txn **state,
     return XMP_OK;
 }
 
-int xmp_bind_text(sqlite3_stmt *stmt, int idx, const char *s)
+static xmp_status bind_result(sqlite3_stmt *stmt, xs_status rc,
+                              const xs_error *xerr, xmp_error *err)
 {
-    if (!stmt) {
-        return SQLITE_MISUSE;
+    if (rc == XS_OK) {
+        return XMP_OK;
     }
-    if (!s) {
-        return sqlite3_bind_null(stmt, idx);
-    }
-    return sqlite3_bind_text(stmt, idx, s, -1, SQLITE_TRANSIENT);
+    xmp_stmt_reset(stmt);
+    return xmp_sqlite_map_xs(err, xerr);
 }
 
-int xmp_bind_blob(sqlite3_stmt *stmt, int idx, const void *data, size_t len)
+xmp_status xmp_sqlite_bind_text(sqlite3_stmt *stmt, int idx, const char *s,
+                                xmp_error *err)
 {
-    if (!stmt) {
-        return SQLITE_MISUSE;
-    }
-    if (!data && len == 0) {
-        return sqlite3_bind_null(stmt, idx);
-    }
-    if (!data || len > (size_t)INT_MAX) {
-        return SQLITE_TOOBIG;
-    }
-    return sqlite3_bind_blob(stmt, idx, data, (int)len, SQLITE_TRANSIENT);
+    xs_error xerr;
+    xs_status rc = xs_bind_text(stmt, idx, s, &xerr);
+    return bind_result(stmt, rc, &xerr, err);
+}
+
+xmp_status xmp_sqlite_bind_blob(sqlite3_stmt *stmt, int idx, const void *data,
+                                size_t len, xmp_error *err)
+{
+    xs_error xerr;
+    xs_status rc = xs_bind_blob(stmt, idx, data, len, &xerr);
+    return bind_result(stmt, rc, &xerr, err);
+}
+
+xmp_status xmp_sqlite_bind_int64(sqlite3_stmt *stmt, int idx, int64_t value,
+                                 xmp_error *err)
+{
+    xs_error xerr;
+    xs_status rc = xs_bind_int64(stmt, idx, value, &xerr);
+    return bind_result(stmt, rc, &xerr, err);
+}
+
+xmp_status xmp_sqlite_bind_null(sqlite3_stmt *stmt, int idx, xmp_error *err)
+{
+    xs_error xerr;
+    xs_status rc = xs_bind_null(stmt, idx, &xerr);
+    return bind_result(stmt, rc, &xerr, err);
 }
 
 void xmp_stmt_reset(sqlite3_stmt *stmt)
@@ -162,15 +178,6 @@ void xmp_stmt_reset(sqlite3_stmt *stmt)
     }
     (void)sqlite3_reset(stmt);
     (void)sqlite3_clear_bindings(stmt);
-}
-
-xmp_status xmp_sqlite_bind_rc(sqlite3_stmt *stmt, int rc, xmp_error *err)
-{
-    if (rc == SQLITE_OK) {
-        return XMP_OK;
-    }
-    xmp_stmt_reset(stmt);
-    return xmp_sqlite_map_rc(err, rc);
 }
 
 xmp_status xmp_sqlite_prepare_one(sqlite3 *db, const char *sql,
@@ -233,17 +240,18 @@ xmp_status xmp_sqlite_dup_text_column(sqlite3_stmt *stmt, int col,
     return xmp_sqlite_map_xs(err, &xerr);
 }
 
-int xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
-                          const xmp_order_key *key,
-                          xmp_sqlite_order_kind kind)
+xmp_status xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
+                                 const xmp_order_key *key,
+                                 xmp_sqlite_order_kind kind, xmp_error *err)
 {
     if (!st || !key) {
-        return SQLITE_MISUSE;
+        xmp_stmt_reset(st);
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     if (kind == XMP_SQLITE_ORDER_TEXT) {
-        return xmp_bind_text(st, idx, key->text);
+        return xmp_sqlite_bind_text(st, idx, key->text, err);
     }
-    return sqlite3_bind_int64(st, idx, key->integer);
+    return xmp_sqlite_bind_int64(st, idx, key->integer, err);
 }
 
 void xmp_sqlite_column_order(sqlite3_stmt *st, int col,
