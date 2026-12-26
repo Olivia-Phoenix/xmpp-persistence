@@ -1,10 +1,29 @@
 #include "contract.h"
 #include "test_support.h"
-#include "xmp_internal.h"
 #include "xmpp_persistence.h"
 
 #include <stdio.h>
 #include <string.h>
+
+static int uid_valid(const char *uid)
+{
+    if (strlen(uid) != XMP_UID_LEN) {
+        return 0;
+    }
+    for (size_t i = 0; i < XMP_UID_LEN; i++) {
+        char c = uid[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') {
+                return 0;
+            }
+            continue;
+        }
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 static int test_uid_format_and_uniqueness(const xmp_test_backend *b)
 {
@@ -14,10 +33,15 @@ static int test_uid_format_and_uniqueness(const xmp_test_backend *b)
     char uids[1000][XMP_UID_BUF];
 
     XMP_CHECK(xmp_test_open(b, "uid-format", &db, &p) == XMP_OK);
+    XMP_CHECK(uid_valid("00000000-0000-4000-8000-000000000000"));
+    XMP_CHECK(!uid_valid("00000000-0000-4000-8000-00000000000"));
+    XMP_CHECK(!uid_valid("00000000-0000-4000-8000-00000000000A"));
+    XMP_CHECK(!uid_valid("00000000_0000-4000-8000-000000000000"));
+    XMP_CHECK(!uid_valid("00000000-0000-4000-8000-00000000000g"));
     for (size_t i = 0; i < 1000; i++) {
         XMP_CHECK(xmp_new_uid(p, uids[i], &e) == XMP_OK);
         XMP_CHECK(strlen(uids[i]) == XMP_UID_LEN);
-        XMP_CHECK(xmp_uid_valid(uids[i]));
+        XMP_CHECK(uid_valid(uids[i]));
         XMP_CHECK(uids[i][14] == '4');
         XMP_CHECK(strchr("89ab", uids[i][19]) != NULL);
     }
