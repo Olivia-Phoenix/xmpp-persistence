@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "xmpp_sqlite.h"
 #include "test_support.h"
 #include "xmpp_persistence.h"
 #include "xmpp_persistence_sqlite.h"
@@ -522,7 +523,9 @@ static int test_open_rejects_symlink_alias(void)
               p2 == NULL);
 
     xmp_close(p);
-    XMP_CHECK(xmp_sqlite_open(alias_path, &p2, &e) == XMP_OK);
+    XMP_CHECK(xmp_sqlite_open(alias_path, &p2, &e) == XMP_UNAVAILABLE &&
+              p2 == NULL);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p2, &e) == XMP_OK);
     xmp_close(p2);
     (void)remove(alias_path);
     xmp_test_db_cleanup(&db);
@@ -572,8 +575,10 @@ static int test_read_connection_pool_reuses_connection(void)
     XMP_CHECK(xmp_test_db_path(&db, "read-pool-reuse") == 0);
     XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
     xmp_sqlite_impl *impl = (xmp_sqlite_impl *)p->impl;
-    XMP_CHECK(impl->read_pool_count == 0 &&
-              impl->read_connections_opened == 0);
+    size_t idle = 1;
+    uint64_t opened = 1;
+    xs_pool_stats(impl->shared, &idle, &opened);
+    XMP_CHECK(idle == 0 && opened == 0);
 
     xmp_txn *tx = xmp_test_write(p);
     xmp_new_message m1 = xmp_test_msg("bob@x", 100, "<message>1</message>", "1");
@@ -582,23 +587,24 @@ static int test_read_connection_pool_reuses_connection(void)
     xmp_test_commit(tx);
 
     xmp_txn *rtx = xmp_test_read(p);
-    XMP_CHECK(impl->read_connections_opened == 1 &&
-              impl->read_pool_count == 0);
+    xs_pool_stats(impl->shared, &idle, &opened);
+    XMP_CHECK(opened == 1 && idle == 0);
     bool exists = false;
     XMP_CHECK(xmp_exists(rtx, "alice@x", uid1, &exists, &e) == XMP_OK &&
               exists);
     xmp_test_commit(rtx);
-    XMP_CHECK(impl->read_connections_opened == 1 &&
-              impl->read_pool_count == 1);
+    xs_pool_stats(impl->shared, &idle, &opened);
+    XMP_CHECK(opened == 1 && idle == 1);
 
     rtx = xmp_test_read(p);
-    XMP_CHECK(impl->read_connections_opened == 1 &&
-              impl->read_pool_count == 0);
+    xs_pool_stats(impl->shared, &idle, &opened);
+    XMP_CHECK(opened == 1 && idle == 0);
     exists = false;
     XMP_CHECK(xmp_exists(rtx, "alice@x", uid1, &exists, &e) == XMP_OK &&
               exists);
     xmp_test_rollback(rtx);
-    XMP_CHECK(impl->read_pool_count == 1);
+    xs_pool_stats(impl->shared, &idle, &opened);
+    XMP_CHECK(idle == 1);
 
     tx = xmp_test_write(p);
     xmp_new_message m2 = xmp_test_msg("bob@x", 200, "<message>2</message>", "2");
@@ -606,13 +612,14 @@ static int test_read_connection_pool_reuses_connection(void)
     xmp_test_commit(tx);
 
     rtx = xmp_test_read(p);
-    XMP_CHECK(impl->read_connections_opened == 1 &&
-              impl->read_pool_count == 0);
+    xs_pool_stats(impl->shared, &idle, &opened);
+    XMP_CHECK(opened == 1 && idle == 0);
     exists = false;
     XMP_CHECK(xmp_exists(rtx, "alice@x", uid2, &exists, &e) == XMP_OK &&
               exists);
     xmp_test_commit(rtx);
-    XMP_CHECK(impl->read_pool_count == 1);
+    xs_pool_stats(impl->shared, &idle, &opened);
+    XMP_CHECK(idle == 1);
 
     xmp_close(p);
     p = NULL;
@@ -624,11 +631,13 @@ static int test_read_connection_pool_reuses_connection(void)
 
 static int test_read_connection_pool_caps_idle_connections(void)
 {
-    enum { POOL_TXNS = XMP_SQLITE_READ_POOL_MAX + 1 };
+    enum { POOL_TXNS = XS_READ_POOL_MAX + 1 };
     xmp_test_db db;
     xmp_persistence *p = NULL;
     xmp_error e;
     xmp_txn *txns[POOL_TXNS];
+    size_t idle = 0;
+    uint64_t opened = 0;
 
     XMP_CHECK(xmp_test_db_path(&db, "read-pool-cap") == 0);
     XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
@@ -637,12 +646,13 @@ static int test_read_connection_pool_caps_idle_connections(void)
     for (size_t i = 0; i < POOL_TXNS; i++) {
         txns[i] = xmp_test_read(p);
     }
-    XMP_CHECK(impl->read_connections_opened == POOL_TXNS &&
-              impl->read_pool_count == 0);
+    xs_pool_stats(impl->shared, &idle, &opened);
+    XMP_CHECK(opened == (uint64_t)POOL_TXNS && idle == 0);
     for (size_t i = 0; i < POOL_TXNS; i++) {
         xmp_test_commit(txns[i]);
     }
-    XMP_CHECK(impl->read_pool_count == XMP_SQLITE_READ_POOL_MAX);
+    xs_pool_stats(impl->shared, &idle, &opened);
+    XMP_CHECK(idle == XS_READ_POOL_MAX);
 
     xmp_close(p);
     xmp_test_db_cleanup(&db);

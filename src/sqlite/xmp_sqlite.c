@@ -50,10 +50,30 @@ xmp_status xmp_sqlite_map_rc(xmp_error *err, int rc)
     return XMP_UNAVAILABLE;
 }
 
+static xmp_status xmp_sqlite_map_xs(xmp_error *err, const xs_error *xerr)
+{
+    xs_status code = xerr ? xerr->code : XS_UNAVAILABLE;
+
+    switch (code) {
+    case XS_OK:
+        return XMP_OK;
+    case XS_NO_MEMORY:
+        xmp_err_no_memory(err);
+        return XMP_NO_MEMORY;
+    case XS_INVALID_ARGUMENT:
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    default:
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+}
+
 xmp_status xmp_sqlite_exec(sqlite3 *db, const char *sql, xmp_error *err)
 {
-    int rc = sqlite3_exec(db, sql, NULL, NULL, NULL);
-    return xmp_sqlite_map_rc(err, rc);
+    xs_error xerr;
+    (void)xs_exec(db, sql, &xerr);
+    return xmp_sqlite_map_xs(err, &xerr);
 }
 
 xmp_status xmp_sqlite_fail(xmp_error *err, xmp_status code)
@@ -156,15 +176,11 @@ xmp_status xmp_sqlite_bind_rc(sqlite3_stmt *stmt, int rc, xmp_error *err)
 xmp_status xmp_sqlite_prepare_one(sqlite3 *db, const char *sql,
                                   sqlite3_stmt **out, xmp_error *err)
 {
-    sqlite3_stmt *stmt = NULL;
-    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
+    xs_error xerr;
+    if (xs_prepare(db, sql, out, &xerr) != XS_OK) {
         *out = NULL;
-        return xmp_sqlite_map_rc(err, rc);
     }
-    *out = stmt;
-    return XMP_OK;
+    return xmp_sqlite_map_xs(err, &xerr);
 }
 
 xmp_status xmp_sqlite_acquire_stmt(xmp_sqlite_txn *state,
@@ -209,30 +225,12 @@ xmp_status xmp_sqlite_dup_text_column(sqlite3_stmt *stmt, int col,
                                       bool required, char **out,
                                       xmp_error *err)
 {
+    xs_error xerr;
     *out = NULL;
-    if (sqlite3_column_type(stmt, col) == SQLITE_NULL) {
-        if (required) {
-            return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-        }
-        return XMP_OK;
+    if (xs_dup_column_text(stmt, col, required, out, &xerr) != XS_OK) {
+        *out = NULL;
     }
-    const unsigned char *text = sqlite3_column_text(stmt, col);
-    int bytes = sqlite3_column_bytes(stmt, col);
-    if (!text || bytes < 0) {
-        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-    }
-    size_t len = (size_t)bytes;
-    char *copy = malloc(len + 1);
-    if (!copy) {
-        xmp_err_no_memory(err);
-        return XMP_NO_MEMORY;
-    }
-    if (len != 0) {
-        memcpy(copy, text, len);
-    }
-    copy[len] = '\0';
-    *out = copy;
-    return XMP_OK;
+    return xmp_sqlite_map_xs(err, &xerr);
 }
 
 int xmp_sqlite_bind_order(sqlite3_stmt *st, int idx,
@@ -662,93 +660,6 @@ static xmp_status sqlite_acquire_lock(xmp_sqlite_impl *impl,
 #endif
 }
 
-static xmp_status sqlite_enable_wal(sqlite3 *db, xmp_error *err)
-{
-    sqlite3_stmt *stmt = NULL;
-    int rc = sqlite3_prepare_v2(db, "PRAGMA journal_mode=WAL;", -1, &stmt,
-                                NULL);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
-        return xmp_sqlite_map_rc(err, rc);
-    }
-    rc = sqlite3_step(stmt);
-    if (rc != SQLITE_ROW) {
-        sqlite3_finalize(stmt);
-        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-    }
-    const unsigned char *text = sqlite3_column_text(stmt, 0);
-    static const char wal[] = "wal";
-    bool is_wal = text != NULL;
-    for (size_t i = 0; is_wal && i < 3; i++) {
-        unsigned char c = text[i];
-        if (c >= 'A' && c <= 'Z') {
-            c = (unsigned char)(c - 'A' + 'a');
-        }
-        if (c != (unsigned char)wal[i]) {
-            is_wal = false;
-        }
-    }
-    if (is_wal && text[3] != '\0') {
-        is_wal = false;
-    }
-    sqlite3_finalize(stmt);
-    if (!is_wal) {
-        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-    }
-    return XMP_OK;
-}
-
-static xmp_status sqlite_read_user_version(sqlite3 *db, int *out_version,
-                                           xmp_error *err)
-{
-    sqlite3_stmt *stmt = NULL;
-    int rc = sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &stmt, NULL);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
-        return xmp_sqlite_map_rc(err, rc);
-    }
-    rc = sqlite3_step(stmt);
-    if (rc != SQLITE_ROW) {
-        sqlite3_finalize(stmt);
-        return xmp_sqlite_map_rc(err, rc == SQLITE_DONE ? SQLITE_ERROR : rc);
-    }
-    *out_version = sqlite3_column_int(stmt, 0);
-    sqlite3_finalize(stmt);
-    return XMP_OK;
-}
-
-#ifndef NDEBUG
-static xmp_status sqlite_check_integrity(sqlite3 *db, xmp_error *err)
-{
-    sqlite3_stmt *stmt = NULL;
-    int rc = sqlite3_prepare_v2(db, "PRAGMA integrity_check;", -1, &stmt,
-                                NULL);
-    if (rc != SQLITE_OK) {
-        sqlite3_finalize(stmt);
-        return xmp_sqlite_map_rc(err, rc);
-    }
-    int rows = 0;
-    bool first_ok = false;
-    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-        const unsigned char *text = sqlite3_column_text(stmt, 0);
-        if (rows == 0 && text &&
-            strcmp((const char *)text, "ok") == 0) {
-            first_ok = true;
-        }
-        rows++;
-    }
-    if (rc != SQLITE_DONE) {
-        sqlite3_finalize(stmt);
-        return xmp_sqlite_map_rc(err, rc);
-    }
-    sqlite3_finalize(stmt);
-    if (rows != 1 || !first_ok) {
-        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
-    }
-    return XMP_OK;
-}
-#endif
-
 static const xmp_sqlite_migration *sqlite_find_migration(const char *name)
 {
     size_t count =
@@ -822,53 +733,6 @@ static xmp_status sqlite_apply_migrations(xmp_sqlite_impl *impl,
     return XMP_OK;
 }
 
-static sqlite3 *sqlite_read_pool_pop(xmp_sqlite_impl *impl)
-{
-    sqlite3 *db = NULL;
-    xmp_mutex_lock(&impl->read_pool_mutex);
-    if (impl->read_pool_count > 0) {
-        db = impl->read_pool[--impl->read_pool_count];
-        impl->read_pool[impl->read_pool_count] = NULL;
-    }
-    xmp_mutex_unlock(&impl->read_pool_mutex);
-    return db;
-}
-
-static void sqlite_read_pool_push(xmp_sqlite_impl *impl, sqlite3 *db)
-{
-    bool stored = false;
-    if (!db) {
-        return;
-    }
-    xmp_mutex_lock(&impl->read_pool_mutex);
-    if (impl->read_pool_count < XMP_SQLITE_READ_POOL_MAX) {
-        impl->read_pool[impl->read_pool_count++] = db;
-        stored = true;
-    }
-    xmp_mutex_unlock(&impl->read_pool_mutex);
-    if (!stored) {
-        sqlite3_close(db);
-    }
-}
-
-static void sqlite_read_pool_note_open(xmp_sqlite_impl *impl)
-{
-    xmp_mutex_lock(&impl->read_pool_mutex);
-    impl->read_connections_opened++;
-    xmp_mutex_unlock(&impl->read_pool_mutex);
-}
-
-static void sqlite_read_pool_clear(xmp_sqlite_impl *impl)
-{
-    for (size_t i = 0; i < impl->read_pool_count; i++) {
-        if (impl->read_pool[i]) {
-            sqlite3_close(impl->read_pool[i]);
-            impl->read_pool[i] = NULL;
-        }
-    }
-    impl->read_pool_count = 0;
-}
-
 static void sqlite_impl_teardown(xmp_sqlite_impl *impl)
 {
     if (!impl) {
@@ -877,16 +741,14 @@ static void sqlite_impl_teardown(xmp_sqlite_impl *impl)
     xmp_sqlite_finalize_archive(impl);
     xmp_sqlite_finalize_room(impl);
     xmp_sqlite_finalize_admin(impl);
-    sqlite_read_pool_clear(impl);
-    if (impl->write_db) {
-        sqlite3_close(impl->write_db);
+    if (impl->shared) {
+        xs_close(impl->shared);
+        impl->shared = NULL;
         impl->write_db = NULL;
     }
     sqlite_release_lock(impl);
     xmp_mutex_destroy(&impl->mutex);
     xmp_mutex_destroy(&impl->ref_mutex);
-    xmp_mutex_destroy(&impl->read_pool_mutex);
-    free(impl->path);
     free(impl);
 }
 
@@ -973,34 +835,14 @@ static xmp_status sqlite_read_begin(xmp_persistence *p, xmp_txn **out,
         return XMP_INVALID_ARGUMENT;
     }
     xmp_sqlite_impl *impl = (xmp_sqlite_impl *)p->impl;
-    sqlite3 *db = sqlite_read_pool_pop(impl);
-    xmp_status status = XMP_OK;
-    if (!db) {
-        int rc = sqlite3_open_v2(impl->path, &db,
-                                 SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX,
-                                 NULL);
-        if (rc != SQLITE_OK) {
-            if (db) {
-                sqlite3_close(db);
-            }
-            return xmp_sqlite_map_rc(err, rc);
-        }
-        sqlite_read_pool_note_open(impl);
-        status = xmp_sqlite_exec(db, "PRAGMA busy_timeout=5000;", err);
-        if (status == XMP_OK) {
-            status = xmp_sqlite_exec(db, "PRAGMA foreign_keys=ON;", err);
-        }
-        if (status == XMP_OK) {
-            status = xmp_sqlite_exec(db, "PRAGMA query_only=ON;", err);
-        }
-        if (status != XMP_OK) {
-            sqlite3_close(db);
-            return status;
-        }
+    sqlite3 *db = NULL;
+    xs_error xerr;
+    if (xs_reader_acquire(impl->shared, &db, &xerr) != XS_OK) {
+        return xmp_sqlite_map_xs(err, &xerr);
     }
-    status = xmp_sqlite_exec(db, "BEGIN DEFERRED;", err);
+    xmp_status status = xmp_sqlite_exec(db, "BEGIN DEFERRED;", err);
     if (status != XMP_OK) {
-        sqlite3_close(db);
+        xs_reader_discard(impl->shared, db);
         return status;
     }
     xmp_txn *tx = calloc(1, sizeof(*tx));
@@ -1009,7 +851,7 @@ static xmp_status sqlite_read_begin(xmp_persistence *p, xmp_txn **out,
         free(tx);
         free(state);
         (void)sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
-        sqlite3_close(db);
+        xs_reader_discard(impl->shared, db);
         xmp_err_no_memory(err);
         return XMP_NO_MEMORY;
     }
@@ -1043,10 +885,10 @@ static xmp_status sqlite_commit(xmp_txn *tx, xmp_error *err)
     } else if (state->db) {
         int rc = sqlite3_exec(state->db, "COMMIT;", NULL, NULL, NULL);
         if (rc == SQLITE_OK) {
-            sqlite_read_pool_push(impl, state->db);
+            xs_reader_release(impl->shared, state->db);
         } else {
             (void)sqlite3_exec(state->db, "ROLLBACK;", NULL, NULL, NULL);
-            sqlite3_close(state->db);
+            xs_reader_discard(impl->shared, state->db);
         }
     }
     free(state);
@@ -1068,9 +910,9 @@ static void sqlite_rollback(xmp_txn *tx)
     } else if (state->db) {
         int rc = sqlite3_exec(state->db, "ROLLBACK;", NULL, NULL, NULL);
         if (rc == SQLITE_OK) {
-            sqlite_read_pool_push(impl, state->db);
+            xs_reader_release(impl->shared, state->db);
         } else {
-            sqlite3_close(state->db);
+            xs_reader_discard(impl->shared, state->db);
         }
     }
     free(state);
@@ -1147,12 +989,6 @@ xmp_status xmp_sqlite_open_variant(const char *path,
     xmp_status status = XMP_UNAVAILABLE;
     char *lock_path = NULL;
 
-    impl->path = xmp_strdup(path);
-    if (!impl->path) {
-        status = XMP_NO_MEMORY;
-        xmp_err_no_memory(err);
-        goto fail;
-    }
     status = sqlite_canonical_lock_path(path, &lock_path, err);
     if (status != XMP_OK) {
         goto fail;
@@ -1164,35 +1000,16 @@ xmp_status xmp_sqlite_open_variant(const char *path,
     free(lock_path);
     lock_path = NULL;
 
-    int rc = sqlite3_open_v2(
-        path, &impl->write_db,
-        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
-        NULL);
-    if (rc != SQLITE_OK) {
-        status = xmp_sqlite_map_rc(err, rc);
+    xs_error xerr;
+    if (xs_open(path, &impl->shared, &xerr) != XS_OK) {
+        status = xmp_sqlite_map_xs(err, &xerr);
         goto fail;
     }
-
-    status = xmp_sqlite_exec(impl->write_db, "PRAGMA busy_timeout=5000;", err);
-    if (status != XMP_OK) {
-        goto fail;
-    }
-    status = sqlite_enable_wal(impl->write_db, err);
-    if (status != XMP_OK) {
-        goto fail;
-    }
-    status = xmp_sqlite_exec(impl->write_db, "PRAGMA foreign_keys=ON;", err);
-    if (status != XMP_OK) {
-        goto fail;
-    }
-    status = xmp_sqlite_exec(impl->write_db, "PRAGMA synchronous=FULL;", err);
-    if (status != XMP_OK) {
-        goto fail;
-    }
+    impl->write_db = xs_writer(impl->shared);
 
     int user_version = 0;
-    status = sqlite_read_user_version(impl->write_db, &user_version, err);
-    if (status != XMP_OK) {
+    if (xs_read_user_version(impl->write_db, &user_version, &xerr) != XS_OK) {
+        status = xmp_sqlite_map_xs(err, &xerr);
         goto fail;
     }
     if (user_version > XMP_SQLITE_SCHEMA_VERSION) {
@@ -1204,8 +1021,8 @@ xmp_status xmp_sqlite_open_variant(const char *path,
         goto fail;
     }
 #ifndef NDEBUG
-    status = sqlite_check_integrity(impl->write_db, err);
-    if (status != XMP_OK) {
+    if (xs_check_integrity(impl->write_db, false, &xerr) != XS_OK) {
+        status = xmp_sqlite_map_xs(err, &xerr);
         goto fail;
     }
 #endif
@@ -1224,7 +1041,6 @@ xmp_status xmp_sqlite_open_variant(const char *path,
 
     xmp_mutex_init(&impl->mutex);
     xmp_mutex_init(&impl->ref_mutex);
-    xmp_mutex_init(&impl->read_pool_mutex);
     impl->refs = 1;
 
     p->ops = &xmp_sqlite_backend_ops;
@@ -1238,12 +1054,12 @@ fail:
     xmp_sqlite_finalize_archive(impl);
     xmp_sqlite_finalize_room(impl);
     xmp_sqlite_finalize_admin(impl);
-    if (impl->write_db) {
-        sqlite3_close(impl->write_db);
+    if (impl->shared) {
+        xs_close(impl->shared);
+        impl->shared = NULL;
         impl->write_db = NULL;
     }
     sqlite_release_lock(impl);
-    free(impl->path);
     free(impl);
     free(p);
     *out = NULL;

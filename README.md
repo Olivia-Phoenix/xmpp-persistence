@@ -16,7 +16,9 @@ complete; `XMP_VERSION_STRING` is `0.1.0`.
   archive, room and administration operations
 - `include/xmpp_persistence_sqlite.h` — SQLite adapter constructor
 - `src/` — library implementation and SQLite adapter (`src/sqlite/`)
-- `third_party/sqlite/` — vendored SQLite 3.55.0 amalgamation
+- `../xmpp-sqlite/` (sibling checkout, `XMPP_SQLITE_DIR`) — shared
+  `xmpp_sqlite` target owning the SQLite 3.55.0 amalgamation and connection
+  helpers
 - `tests/` — CTest suite
 - `docs/xmpp-persistence-spec.md` — specification (source of truth)
 - [`docs/superpowers/plans/2026-12-24-xmpp-persistence.md`](docs/superpowers/plans/2026-12-24-xmpp-persistence.md) — implementation plan
@@ -42,15 +44,16 @@ The suite currently registers six tests: `xmp_scaffold`, `xmp_sqlite_open`,
 `xmp_contract_sqlite`, `xmp_sqlite_helpers`, `xmp_alt_contract`, and
 `xmp_migrations_header_ascii`.
 
-## Vendored SQLite
+## SQLite dependency
 
-The SQLite amalgamation (`sqlite3.c`, `sqlite3.h`, `sqlite3ext.h`) is vendored
-at `third_party/sqlite/` at version **3.55.0**. Provenance (source archive URL
-and SHA-256) is recorded in `third_party/sqlite/ORIGIN.txt`. The library is
-compiled into a static target with `SQLITE_THREADSAFE=1`,
-`SQLITE_OMIT_LOAD_EXTENSION`, `SQLITE_DQS=0` and
-`SQLITE_DEFAULT_FOREIGN_KEYS=1`; SQLite warnings are suppressed only for that
-target. `sqlite3.h` is not part of the public headers.
+No system SQLite is used. SQLite 3.55.0 and the connection and statement
+helpers come from the sibling `xmpp-sqlite` checkout, located through the
+`XMPP_SQLITE_DIR` CMake cache path (default `../xmpp-sqlite`). This library
+links the shared static target `xmpp_sqlite` privately. That target compiles
+the amalgamation with `SQLITE_THREADSAFE=1`, `SQLITE_OMIT_LOAD_EXTENSION`,
+`SQLITE_DQS=0`, `SQLITE_DEFAULT_FOREIGN_KEYS=1` (and
+`SQLITE_DEFAULT_FILE_PERMISSIONS=0600` on POSIX). `sqlite3.h` is not part of
+the public headers.
 
 ## Usage
 

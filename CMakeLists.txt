@@ -5,6 +5,9 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
+set(XMPP_SQLITE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xmpp-sqlite"
+    CACHE PATH "Path to the xmpp-sqlite source tree")
+
 option(XMP_WARNINGS "Enable compiler warnings" ON)
 option(XMP_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(XMP_BUILD_TESTS "Build the test suite" ON)
@@ -29,18 +32,9 @@ if(NOT WIN32)
     find_package(Threads REQUIRED)
 endif()
 
-add_library(xmp_sqlite3 STATIC third_party/sqlite/sqlite3.c)
-target_include_directories(xmp_sqlite3 PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite)
-target_compile_definitions(xmp_sqlite3 PRIVATE
-    SQLITE_THREADSAFE=1
-    SQLITE_OMIT_LOAD_EXTENSION
-    SQLITE_DQS=0
-    SQLITE_DEFAULT_FOREIGN_KEYS=1)
-if(MSVC)
-    target_compile_options(xmp_sqlite3 PRIVATE /w)
-else()
-    target_compile_options(xmp_sqlite3 PRIVATE -w)
+if(NOT TARGET xmpp_sqlite)
+    set(XS_BUILD_TESTS OFF)
+    add_subdirectory("${XMPP_SQLITE_DIR}" "${CMAKE_BINARY_DIR}/xmpp-sqlite")
 endif()
 
 set(XMP_MIGRATIONS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/sqlite/migrations")
@@ -77,7 +71,7 @@ target_include_directories(xmpp_persistence PUBLIC
 target_include_directories(xmpp_persistence PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${XMP_GENERATED_DIR})
-target_link_libraries(xmpp_persistence PRIVATE xmp_sqlite3)
+target_link_libraries(xmpp_persistence PRIVATE xmpp_sqlite)
 if(NOT WIN32)
     target_link_libraries(xmpp_persistence PRIVATE Threads::Threads)
 endif()
@@ -92,7 +86,7 @@ if(XMP_BUILD_TESTS)
     add_executable(test_sqlite_open tests/test_sqlite_open.c
         tests/test_support.c)
     target_link_libraries(test_sqlite_open PRIVATE
-        xmpp_persistence xmp_sqlite3)
+        xmpp_persistence xmpp_sqlite)
     target_include_directories(test_sqlite_open PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -111,7 +105,7 @@ if(XMP_BUILD_TESTS)
         tests/contract_archive.c tests/contract_room.c
         tests/contract_admin.c tests/test_support.c)
     target_link_libraries(test_contract_sqlite PRIVATE
-        xmpp_persistence xmp_sqlite3)
+        xmpp_persistence xmpp_sqlite)
     target_include_directories(test_contract_sqlite PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -126,7 +120,7 @@ if(XMP_BUILD_TESTS)
         tests/contract_archive.c tests/contract_room.c
         tests/contract_admin.c tests/test_support.c)
     target_link_libraries(test_alt_contract PRIVATE
-        xmpp_persistence xmp_sqlite3)
+        xmpp_persistence xmpp_sqlite)
     target_include_directories(test_alt_contract PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
