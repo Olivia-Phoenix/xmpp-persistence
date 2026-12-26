@@ -62,6 +62,37 @@ bool xmp_uid_valid(const char *uid)
     return uid[XMP_UID_LEN] == '\0';
 }
 
+bool xmp_grow_array(void **items, size_t *cap, size_t need, size_t elem_size,
+                    size_t initial)
+{
+    if (!items || !cap || elem_size == 0) {
+        return false;
+    }
+    if (need <= *cap) {
+        return true;
+    }
+    size_t next = *cap == 0 ? initial : *cap;
+    if (next == 0) {
+        return false;
+    }
+    while (next < need) {
+        if (next > SIZE_MAX / 2) {
+            return false;
+        }
+        next *= 2;
+    }
+    if (next > SIZE_MAX / elem_size) {
+        return false;
+    }
+    void *grown = realloc(*items, next * elem_size);
+    if (!grown) {
+        return false;
+    }
+    *items = grown;
+    *cap = next;
+    return true;
+}
+
 xmp_status xmp_format_archive(const char *room, int64_t generation,
                               char **out, xmp_error *err)
 {

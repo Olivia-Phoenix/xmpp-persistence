@@ -649,22 +649,12 @@ xmp_status xmp_sqlite_room_list(xmp_txn *tx, bool filter_state,
             status = xmp_sqlite_map_rc(err, rc);
             goto cleanup;
         }
-        if (count == cap) {
-            size_t newcap = cap == 0 ? 8 : cap * 2;
-            if (newcap < cap ||
-                newcap > SIZE_MAX / sizeof(*items)) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto cleanup;
-            }
-            xmp_room *grown = realloc(items, newcap * sizeof(*items));
-            if (!grown) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto cleanup;
-            }
-            items = grown;
-            cap = newcap;
+        if (count == cap &&
+            !xmp_grow_array((void **)&items, &cap, count + 1, sizeof *items,
+                            8)) {
+            xmp_err_no_memory(err);
+            status = XMP_NO_MEMORY;
+            goto cleanup;
         }
         status = read_room_row(stmt, &items[count], err);
         if (status != XMP_OK) {
@@ -743,23 +733,12 @@ xmp_status xmp_sqlite_room_get_config(xmp_txn *tx, const char *jid,
             status = xmp_sqlite_map_rc(err, rc);
             goto cleanup;
         }
-        if (fields.count == cap) {
-            size_t newcap = cap == 0 ? 4 : cap * 2;
-            if (newcap < cap ||
-                newcap > SIZE_MAX / sizeof(*fields.items)) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto cleanup;
-            }
-            xmp_room_field *grown =
-                realloc(fields.items, newcap * sizeof(*fields.items));
-            if (!grown) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto cleanup;
-            }
-            fields.items = grown;
-            cap = newcap;
+        if (fields.count == cap &&
+            !xmp_grow_array((void **)&fields.items, &cap, fields.count + 1,
+                            sizeof *fields.items, 4)) {
+            xmp_err_no_memory(err);
+            status = XMP_NO_MEMORY;
+            goto cleanup;
         }
         xmp_room_field *f = &fields.items[fields.count];
         memset(f, 0, sizeof(*f));
@@ -1224,22 +1203,12 @@ xmp_status xmp_sqlite_room_sweep_expired(xmp_txn *tx, int64_t now,
             status = xmp_sqlite_map_rc(err, rc);
             goto fail_list;
         }
-        if (count == cap) {
-            size_t newcap = cap == 0 ? 8 : cap * 2;
-            if (newcap < cap ||
-                newcap > SIZE_MAX / sizeof(*jids)) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto fail_list;
-            }
-            char **grown = realloc(jids, newcap * sizeof(*jids));
-            if (!grown) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto fail_list;
-            }
-            jids = grown;
-            cap = newcap;
+        if (count == cap &&
+            !xmp_grow_array((void **)&jids, &cap, count + 1, sizeof *jids,
+                            8)) {
+            xmp_err_no_memory(err);
+            status = XMP_NO_MEMORY;
+            goto fail_list;
         }
         char *copy = NULL;
         status = xmp_sqlite_dup_text_column(stmt, 0, true, &copy, err);
@@ -1612,22 +1581,12 @@ xmp_status xmp_sqlite_room_list_affiliations(xmp_txn *tx, const char *jid,
             status = xmp_sqlite_map_rc(err, rc);
             goto cleanup;
         }
-        if (list.count == cap) {
-            size_t newcap = cap == 0 ? 8 : cap * 2;
-            if (newcap < cap || newcap > SIZE_MAX / sizeof(*list.items)) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto cleanup;
-            }
-            xmp_affiliation_entry *grown =
-                realloc(list.items, newcap * sizeof(*list.items));
-            if (!grown) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto cleanup;
-            }
-            list.items = grown;
-            cap = newcap;
+        if (list.count == cap &&
+            !xmp_grow_array((void **)&list.items, &cap, list.count + 1,
+                            sizeof *list.items, 8)) {
+            xmp_err_no_memory(err);
+            status = XMP_NO_MEMORY;
+            goto cleanup;
         }
         xmp_affiliation_entry *entry = &list.items[list.count];
         memset(entry, 0, sizeof(*entry));
@@ -1806,22 +1765,12 @@ xmp_status xmp_sqlite_room_list_roles(xmp_txn *tx, const char *jid,
             status = xmp_sqlite_map_rc(err, rc);
             goto cleanup;
         }
-        if (list.count == cap) {
-            size_t newcap = cap == 0 ? 8 : cap * 2;
-            if (newcap < cap || newcap > SIZE_MAX / sizeof(*list.items)) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto cleanup;
-            }
-            xmp_role_entry *grown =
-                realloc(list.items, newcap * sizeof(*list.items));
-            if (!grown) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto cleanup;
-            }
-            list.items = grown;
-            cap = newcap;
+        if (list.count == cap &&
+            !xmp_grow_array((void **)&list.items, &cap, list.count + 1,
+                            sizeof *list.items, 8)) {
+            xmp_err_no_memory(err);
+            status = XMP_NO_MEMORY;
+            goto cleanup;
         }
         xmp_role_entry *entry = &list.items[list.count];
         memset(entry, 0, sizeof(*entry));

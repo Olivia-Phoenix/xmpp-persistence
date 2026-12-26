@@ -104,6 +104,12 @@ struct xmp_txn {
 char *xmp_strdup(const char *s);
 void *xmp_memdup(const void *data, size_t len);
 bool xmp_uid_valid(const char *uid);
+/* Ensures *items has room for at least `need` elements of elem_size bytes,
+ * doubling from *cap or from `initial` when *cap is 0, with overflow checks.
+ * Returns true when *cap >= need; on allocation failure, size overflow or
+ * invalid arguments returns false and leaves *items and *cap unchanged. */
+bool xmp_grow_array(void **items, size_t *cap, size_t need, size_t elem_size,
+                    size_t initial);
 /* Builds the room archive id "<room>#<decimal generation>" (D23) into a
  * malloc-owned NUL-terminated string. On failure *out is NULL. */
 xmp_status xmp_format_archive(const char *room, int64_t generation,

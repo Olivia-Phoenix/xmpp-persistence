@@ -32,8 +32,54 @@ static int test_format_archive(void)
     return 0;
 }
 
+static int test_grow_array(void)
+{
+    int *items = NULL;
+    int *before;
+    size_t cap = 0;
+    size_t cap_before;
+
+    XMP_CHECK(xmp_grow_array(NULL, &cap, 1, sizeof(int), 8) == false);
+    XMP_CHECK(xmp_grow_array((void **)&items, NULL, 1, sizeof(int), 8) == false);
+    XMP_CHECK(xmp_grow_array((void **)&items, &cap, 1, 0, 8) == false);
+    XMP_CHECK(xmp_grow_array((void **)&items, &cap, 1, sizeof(int), 0) == false);
+    XMP_CHECK(items == NULL && cap == 0);
+    XMP_CHECK(xmp_grow_array((void **)&items, &cap, 0, sizeof(int), 8) == true);
+    XMP_CHECK(items == NULL && cap == 0);
+
+    XMP_CHECK(xmp_grow_array((void **)&items, &cap, 1, sizeof(int), 4) == true);
+    XMP_CHECK(items != NULL && cap == 4);
+    for (size_t i = 0; i < cap; i++) items[i] = (int)(i + 1);
+
+    before = items;
+    cap_before = cap;
+    XMP_CHECK(xmp_grow_array((void **)&items, &cap, 4, sizeof(int), 4) == true);
+    XMP_CHECK(items == before && cap == cap_before);
+
+    XMP_CHECK(xmp_grow_array((void **)&items, &cap, 5, sizeof(int), 4) == true);
+    XMP_CHECK(items != NULL && cap == 8);
+    XMP_CHECK(items[0] == 1 && items[3] == 4);
+
+    XMP_CHECK(xmp_grow_array((void **)&items, &cap, 33, sizeof(int), 8) == true);
+    XMP_CHECK(items != NULL && cap == 64);
+    XMP_CHECK(items[0] == 1 && items[3] == 4);
+
+    before = items;
+    cap_before = cap;
+    XMP_CHECK(xmp_grow_array((void **)&items, &cap, SIZE_MAX, 1, 8) == false);
+    XMP_CHECK(items == before && cap == cap_before);
+    free(items);
+
+    items = NULL;
+    cap = 0;
+    XMP_CHECK(xmp_grow_array((void **)&items, &cap, 1, SIZE_MAX, 8) == false);
+    XMP_CHECK(items == NULL && cap == 0);
+    return 0;
+}
+
 int main(void)
 {
     if (test_format_archive() != 0) return 1;
+    if (test_grow_array() != 0) return 1;
     return 0;
 }

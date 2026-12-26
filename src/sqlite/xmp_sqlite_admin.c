@@ -133,23 +133,12 @@ xmp_status xmp_sqlite_orphan_list(xmp_txn *tx, xmp_orphan_list *out,
             status = xmp_sqlite_map_rc(err, rc);
             goto cleanup;
         }
-        if (local.count == cap) {
-            size_t newcap = cap == 0 ? 8 : cap * 2;
-            if (newcap < cap ||
-                newcap > SIZE_MAX / sizeof(*local.items)) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto cleanup;
-            }
-            xmp_orphan_archive *grown =
-                realloc(local.items, newcap * sizeof(*local.items));
-            if (!grown) {
-                xmp_err_no_memory(err);
-                status = XMP_NO_MEMORY;
-                goto cleanup;
-            }
-            local.items = grown;
-            cap = newcap;
+        if (local.count == cap &&
+            !xmp_grow_array((void **)&local.items, &cap, local.count + 1,
+                            sizeof *local.items, 8)) {
+            xmp_err_no_memory(err);
+            status = XMP_NO_MEMORY;
+            goto cleanup;
         }
         size_t idx = local.count;
         xmp_orphan_archive *item = &local.items[idx];
