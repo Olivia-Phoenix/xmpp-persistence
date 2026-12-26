@@ -2,7 +2,7 @@
 #define XMP_SQLITE_INTERNAL_H
 
 #include "xmp_internal.h"
-#include "xmp_platform.h"
+#include "xmpp_platform.h"
 
 #include "xmpp_sqlite.h"
 
@@ -29,8 +29,8 @@ typedef struct {
     int lock_fd;
 #endif
     sqlite3 *write_db;
-    xmp_mutex mutex;
-    xmp_mutex ref_mutex;
+    xp_mutex mutex;
+    xp_mutex ref_mutex;
     size_t refs;
     xmp_sqlite_order_kind order_kind;
     sqlite3_stmt *stmt_ts_max;

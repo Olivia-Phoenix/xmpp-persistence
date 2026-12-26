@@ -755,27 +755,27 @@ static void sqlite_impl_teardown(xmp_sqlite_impl *impl)
         impl->write_db = NULL;
     }
     sqlite_release_lock(impl);
-    xmp_mutex_destroy(&impl->mutex);
-    xmp_mutex_destroy(&impl->ref_mutex);
+    xp_mutex_destroy(&impl->mutex);
+    xp_mutex_destroy(&impl->ref_mutex);
     free(impl);
 }
 
 static void sqlite_impl_ref(xmp_sqlite_impl *impl)
 {
-    xmp_mutex_lock(&impl->ref_mutex);
+    xp_mutex_lock(&impl->ref_mutex);
     impl->refs++;
-    xmp_mutex_unlock(&impl->ref_mutex);
+    xp_mutex_unlock(&impl->ref_mutex);
 }
 
 static void sqlite_impl_unref(xmp_sqlite_impl *impl)
 {
     bool last = false;
-    xmp_mutex_lock(&impl->ref_mutex);
+    xp_mutex_lock(&impl->ref_mutex);
     if (impl->refs > 0) {
         impl->refs--;
     }
     last = impl->refs == 0;
-    xmp_mutex_unlock(&impl->ref_mutex);
+    xp_mutex_unlock(&impl->ref_mutex);
     if (last) {
         sqlite_impl_teardown(impl);
     }
@@ -812,11 +812,11 @@ static xmp_status sqlite_write_begin(xmp_persistence *p, xmp_txn **out,
         xmp_err_no_memory(err);
         return XMP_NO_MEMORY;
     }
-    xmp_mutex_lock(&impl->mutex);
+    xp_mutex_lock(&impl->mutex);
     xmp_status status =
         xmp_sqlite_exec(impl->write_db, "BEGIN IMMEDIATE;", err);
     if (status != XMP_OK) {
-        xmp_mutex_unlock(&impl->mutex);
+        xp_mutex_unlock(&impl->mutex);
         free(state);
         free(tx);
         return status;
@@ -889,7 +889,7 @@ static xmp_status sqlite_commit(xmp_txn *tx, xmp_error *err)
             (void)sqlite3_exec(state->db, "ROLLBACK;", NULL, NULL, NULL);
             status = xmp_sqlite_map_rc(err, rc);
         }
-        xmp_mutex_unlock(&impl->mutex);
+        xp_mutex_unlock(&impl->mutex);
     } else if (state->db) {
         int rc = sqlite3_exec(state->db, "COMMIT;", NULL, NULL, NULL);
         if (rc == SQLITE_OK) {
@@ -914,7 +914,7 @@ static void sqlite_rollback(xmp_txn *tx)
     xmp_sqlite_impl *impl = state->impl;
     if (state->is_write) {
         (void)sqlite3_exec(state->db, "ROLLBACK;", NULL, NULL, NULL);
-        xmp_mutex_unlock(&impl->mutex);
+        xp_mutex_unlock(&impl->mutex);
     } else if (state->db) {
         int rc = sqlite3_exec(state->db, "ROLLBACK;", NULL, NULL, NULL);
         if (rc == SQLITE_OK) {
@@ -1047,8 +1047,8 @@ xmp_status xmp_sqlite_open_variant(const char *path,
         goto fail;
     }
 
-    xmp_mutex_init(&impl->mutex);
-    xmp_mutex_init(&impl->ref_mutex);
+    xp_mutex_init(&impl->mutex);
+    xp_mutex_init(&impl->ref_mutex);
     impl->refs = 1;
 
     p->ops = &xmp_sqlite_backend_ops;

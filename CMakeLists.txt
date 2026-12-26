@@ -37,6 +37,13 @@ if(NOT TARGET xmpp_sqlite)
     add_subdirectory("${XMPP_SQLITE_DIR}" "${CMAKE_BINARY_DIR}/xmpp-sqlite")
 endif()
 
+set(XMPP_PLATFORM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xmpp-platform"
+    CACHE PATH "Path to the xmpp-platform source tree")
+if(NOT TARGET xmpp_platform)
+    set(XP_BUILD_TESTS OFF)
+    add_subdirectory("${XMPP_PLATFORM_DIR}" "${CMAKE_BINARY_DIR}/xmpp-platform")
+endif()
+
 set(XMP_MIGRATIONS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/sqlite/migrations")
 set(XMP_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(XMP_MIGRATIONS_HEADER
@@ -59,7 +66,6 @@ add_library(xmpp_persistence STATIC
     src/xmp_api.c
     src/xmp_util.c
     src/xmp_values.c
-    src/xmp_platform.c
     src/sqlite/xmp_sqlite.c
     src/sqlite/xmp_sqlite_archive.c
     src/sqlite/xmp_sqlite_room.c
@@ -71,7 +77,7 @@ target_include_directories(xmpp_persistence PUBLIC
 target_include_directories(xmpp_persistence PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${XMP_GENERATED_DIR})
-target_link_libraries(xmpp_persistence PRIVATE xmpp_sqlite)
+target_link_libraries(xmpp_persistence PRIVATE xmpp_sqlite xmpp_platform)
 if(NOT WIN32)
     target_link_libraries(xmpp_persistence PRIVATE Threads::Threads)
 endif()
@@ -86,7 +92,7 @@ if(XMP_BUILD_TESTS)
     add_executable(test_sqlite_open tests/test_sqlite_open.c
         tests/test_support.c)
     target_link_libraries(test_sqlite_open PRIVATE
-        xmpp_persistence xmpp_sqlite)
+        xmpp_persistence xmpp_sqlite xmpp_platform)
     target_include_directories(test_sqlite_open PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -120,7 +126,7 @@ if(XMP_BUILD_TESTS)
         tests/contract_archive.c tests/contract_room.c
         tests/contract_admin.c tests/test_support.c)
     target_link_libraries(test_alt_contract PRIVATE
-        xmpp_persistence xmpp_sqlite)
+        xmpp_persistence xmpp_sqlite xmpp_platform)
     target_include_directories(test_alt_contract PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -169,7 +175,8 @@ if(XMP_BUILD_TESTS)
     add_test(NAME xmp_sqlite_helpers COMMAND test_sqlite_helpers)
 
     add_executable(test_internal tests/test_internal.c)
-    target_link_libraries(test_internal PRIVATE xmpp_persistence xmpp_sqlite)
+    target_link_libraries(test_internal PRIVATE
+        xmpp_persistence xmpp_sqlite xmpp_platform)
     target_include_directories(test_internal PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
