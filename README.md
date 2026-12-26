@@ -25,13 +25,33 @@ complete; `XMP_VERSION_STRING` is `0.1.0`.
 
 ## Build
 
-Requires a C11 compiler, CMake 3.16 or newer, and (on POSIX) a threads library.
+Requires a C11 compiler, CMake 3.25 or newer, and (on POSIX) a threads library.
 No system SQLite is used.
 
+The build uses committed CMake presets (`CMakePresets.json`): Clang 18 + Ninja on WSL/Linux and
+Visual Studio 2022 MSVC ARM64 on Windows, with warnings treated as errors. Both platforms expect
+the pinned dependency prefix provisioned by the sibling `xmpp-build` repository: run
+`../xmpp-build/scripts/provision-deps.sh` in WSL/Linux (`$HOME/.local/xmpp-deps`) or
+`../xmpp-build/scripts/provision-deps.ps1` on Windows
+(`C:\Users\Olivi\Dev\deps\msvc-arm64`).
+
+WSL/Linux (from WSL bash):
+
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build build
-ctest --test-dir build --output-on-failure
+cmake --preset linux-debug
+cmake --build --preset linux-debug
+ctest --preset linux-debug --output-on-failure
+```
+
+The other Linux presets are `linux-release` (asserts kept on), `linux-asan` (ASan+UBSan) and
+`linux-tsan` (TSan); substitute the preset name in all three commands.
+
+Windows ARM64 with Visual Studio 2022 (from PowerShell):
+
+```powershell
+cmake --preset win-debug
+cmake --build --preset win-debug
+ctest --preset win-debug --output-on-failure
 ```
 
 Options:
