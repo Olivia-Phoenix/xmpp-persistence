@@ -25,8 +25,8 @@ complete; `XMP_VERSION_STRING` is `0.1.0`.
 
 ## Build
 
-Requires a C11 compiler, CMake 3.25 or newer, and (on POSIX) a threads library.
-No system SQLite is used.
+Requires a C11 compiler, CMake 3.16 or newer (CMake 3.25 or newer for the CMake
+presets), and (on POSIX) a threads library. No system SQLite is used.
 
 The build uses committed CMake presets (`CMakePresets.json`): Clang 18 + Ninja on WSL/Linux and
 Visual Studio 2022 MSVC ARM64 on Windows, with warnings treated as errors. Both platforms expect
@@ -60,9 +60,9 @@ Options:
 - `XMP_WARNINGS` (ON) — `-Wall -Wextra -Wpedantic` or `/W4`
 - `XMP_WARNINGS_AS_ERRORS` (OFF) — add `-Werror` or `/WX`
 
-The suite currently registers six tests: `xmp_scaffold`, `xmp_sqlite_open`,
-`xmp_contract_sqlite`, `xmp_sqlite_helpers`, `xmp_alt_contract`, and
-`xmp_migrations_header_ascii`.
+The suite currently registers seven tests: `xmp_scaffold`, `xmp_sqlite_open`,
+`xmp_migrations_header_ascii`, `xmp_contract_sqlite`, `xmp_alt_contract`,
+`xmp_sqlite_helpers`, and `xmp_internal`.
 
 ## SQLite dependency
 
