@@ -191,8 +191,49 @@ static int test_roster_groups_sorted_dedup(const xmp_test_backend *b)
     return 0;
 }
 
+static int test_roster_sixty_four_groups(const xmp_test_backend *b)
+{
+    enum { GROUP_COUNT = 64 };
+    char names[GROUP_COUNT][4];
+    const char *descending[GROUP_COUNT];
+    const char *ascending[GROUP_COUNT];
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_roster_item item;
+    bool found = false;
+
+    XMP_CHECK(xmp_test_open(b, "roster-groups-64", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+
+    for (size_t i = 0; i < GROUP_COUNT; i++) {
+        snprintf(names[i], sizeof(names[i]), "g%02u", (unsigned)i);
+        ascending[i] = names[i];
+        descending[GROUP_COUNT - 1 - i] = names[i];
+    }
+
+    memset(&item, 0xAB, sizeof(item));
+    XMP_CHECK(xmp_roster_set(tx, "alice@example.test", "bob@example.test",
+                             NULL, descending, GROUP_COUNT, &item, &e) ==
+              XMP_OK);
+    XMP_CHECK(groups_equal(&item, ascending, GROUP_COUNT));
+    xmp_roster_item_free(&item);
+
+    memset(&item, 0xAB, sizeof(item));
+    found = false;
+    XMP_CHECK(xmp_roster_get(tx, "alice@example.test", "bob@example.test",
+                             &item, &found, &e) == XMP_OK);
+    XMP_CHECK(found && groups_equal(&item, ascending, GROUP_COUNT));
+    xmp_roster_item_free(&item);
+
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
 static int test_roster_name_and_removal(const xmp_test_backend *b)
 {
+    static const char *const work[] = {"Work"};
     xmp_test_db db;
     xmp_persistence *p = NULL;
     xmp_error e;
@@ -216,6 +257,14 @@ static int test_roster_name_and_removal(const xmp_test_backend *b)
                              "", NULL, 0, &item, &e) == XMP_OK);
     XMP_CHECK(check_item(&item, "bob@example.test", NULL, XMP_ROSTER_NONE,
                          false));
+    xmp_roster_item_free(&item);
+
+    memset(&item, 0xAB, sizeof(item));
+    found = false;
+    XMP_CHECK(xmp_roster_get(tx, "alice@example.test", "bob@example.test",
+                             &item, &found, &e) == XMP_OK);
+    XMP_CHECK(found && check_item(&item, "bob@example.test", NULL,
+                                  XMP_ROSTER_NONE, false));
     xmp_roster_item_free(&item);
 
     memset(&item, 0xAB, sizeof(item));
@@ -266,6 +315,29 @@ static int test_roster_name_and_removal(const xmp_test_backend *b)
               strcmp(pending.items[0], "bob@example.test") == 0);
     xmp_string_list_free(&pending);
 
+    memset(&item, 0xAB, sizeof(item));
+    XMP_CHECK(xmp_roster_set(tx, "alice@example.test", "bob@example.test",
+                             NULL, work, 1, &item, &e) == XMP_OK);
+    XMP_CHECK(groups_equal(&item, work, 1));
+    xmp_roster_item_free(&item);
+    removed = false;
+    XMP_CHECK(xmp_roster_remove(tx, "alice@example.test", "bob@example.test",
+                                &removed, &e) == XMP_OK);
+    XMP_CHECK(removed);
+    memset(&item, 0xAB, sizeof(item));
+    XMP_CHECK(xmp_roster_set(tx, "alice@example.test", "bob@example.test",
+                             NULL, NULL, 0, &item, &e) == XMP_OK);
+    XMP_CHECK(item.group_count == 0);
+    xmp_roster_item_free(&item);
+    memset(&item, 0xAB, sizeof(item));
+    found = false;
+    XMP_CHECK(xmp_roster_get(tx, "alice@example.test", "bob@example.test",
+                             &item, &found, &e) == XMP_OK);
+    XMP_CHECK(found && check_item(&item, "bob@example.test", NULL,
+                                  XMP_ROSTER_NONE, false));
+    XMP_CHECK(item.group_count == 0);
+    xmp_roster_item_free(&item);
+
     xmp_test_commit(tx);
     XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
     return 0;
@@ -293,6 +365,18 @@ static int test_roster_state_preserved(const xmp_test_backend *b)
                                    "bob@example.test", XMP_ROSTER_TO,
                                    true, &e) == XMP_OK);
 
+    memset(&item, 0xAB, sizeof(item));
+    found = false;
+    XMP_CHECK(xmp_roster_get(tx, "alice@example.test", "bob@example.test",
+                             &item, &found, &e) == XMP_OK);
+    XMP_CHECK(found && check_item(&item, "bob@example.test", "Bob",
+                                  XMP_ROSTER_TO, true));
+    XMP_CHECK(groups_equal(&item, work, 1));
+    xmp_roster_item_free(&item);
+
+    XMP_CHECK(xmp_roster_set_state(tx, "alice@example.test",
+                                   "bob@example.test", XMP_ROSTER_TO, true,
+                                   &e) == XMP_OK);
     memset(&item, 0xAB, sizeof(item));
     found = false;
     XMP_CHECK(xmp_roster_get(tx, "alice@example.test", "bob@example.test",
@@ -829,6 +913,7 @@ int xmp_contract_roster(const xmp_test_backend *b)
     failures += test_roster_empty(b) != 0;
     failures += test_roster_set_get_defaults(b) != 0;
     failures += test_roster_groups_sorted_dedup(b) != 0;
+    failures += test_roster_sixty_four_groups(b) != 0;
     failures += test_roster_name_and_removal(b) != 0;
     failures += test_roster_state_preserved(b) != 0;
     failures += test_roster_pending(b) != 0;

@@ -345,7 +345,7 @@ Set per connection, before any statement:
 ```sql
 PRAGMA journal_mode = WAL;          -- one writer, repeated readers
 PRAGMA foreign_keys = ON;           -- must be set per connection; needed for CASCADE
-PRAGMA synchronous = NORMAL;        -- durable across process crash; see 8.1 for power-loss note
+PRAGMA synchronous = FULL;          -- deliberate: commit survives power loss (D7, see 8.1)
 PRAGMA busy_timeout = 5000;
 PRAGMA user_version = 3;            -- migration version
 ```
@@ -806,7 +806,7 @@ Both statements run in the caller's one write transaction.
 
 ## 8. Adapter notes (SQLite)
 
-**8.1 Durability level.** WAL + `synchronous=NORMAL` survives process crash and is not corruptible by power loss, but the last commit can be lost on power loss. If a message is treated as accepted the moment `append` returns, use `FULL`. Decide once, write it in the adapter README; do not switch it per query.
+**8.1 Durability level.** WAL + `synchronous=FULL` is the adapter's deliberate choice: D7 commits the archive write before the stanza is emitted or acked, so a commit that returned must survive power loss, not only a process crash. `FULL` fsyncs at each commit and costs more than `NORMAL`; `NORMAL` survives process crash and is not corruptible by power loss, but the last commit can be lost on power loss, which would break D7's promise for an accepted message. The adapter fixes `FULL` once and does not switch it per query.
 
 **8.2 Connections.** One write connection guarded by a mutex; zero or more read connections. `read()` hands out a read transaction (a snapshot); writes use `BEGIN IMMEDIATE`. Never open write transactions from the read pool.
 
