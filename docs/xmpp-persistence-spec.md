@@ -3,7 +3,7 @@
 **Status:** draft for implementation
 **Date:** 2026-12-24
 **Audience:** the agent implementing the persistence library and the session/MUC code that calls it
-**Specs relied on:** XEP-0313 (MAM), XEP-0359 (Unique and Stable Stanza IDs), XEP-0045 (MUC), XEP-0198 (Stream Management), XEP-0059 (Result Set Management), XEP-0203 (Delayed Delivery). Clauses were checked against the copies at `xmpp.org/extensions` on 2026-12-23. Footnote markers are keyed to Section 9.
+**Specs relied on:** XEP-0313 (MAM), XEP-0359 (Unique and Stable Stanza IDs), XEP-0045 (MUC), XEP-0198 (Stream Management), XEP-0059 (Result Set Management), XEP-0203 (Delayed Delivery), RFC 6121 (Roster; the roster store of Section 5.4). Clauses were checked against the copies at `xmpp.org/extensions` on 2026-12-23. Footnote markers are keyed to Section 9.
 
 ---
 
@@ -284,7 +284,7 @@ room_graft(tx, room: BareJid, generation: int) -> GraftResult
 
 | Error | Raised by | Meaning / caller action |
 |---|---|---|
-| `NotFound(kind, id)` | `page`, `room_get`, `room_set_subject`, `room_destroy`, `room_set_affiliation`, `room_set_role`, `redact`, `orphan_delete`, `room_graft` | kind is `'cursor'`, `'filter'`, `'room'`, `'uid'`, `'archive'`. Cursor/filter → IQ error `<item-not-found/>`, `type='cancel'`, zero results sent. Admin operations (`'room'`, `'archive'`) → the UI reports the selection as stale and re-lists. |
+| `NotFound(kind, id)` | `page`, `room_get`, `room_set_subject`, `room_destroy`, `room_set_affiliation`, `room_set_role`, `redact`, `orphan_delete`, `room_graft`, `xmp_roster_set_state` | kind is `'cursor'`, `'filter'`, `'room'`, `'uid'`, `'archive'`, `'item'`. Cursor/filter → IQ error `<item-not-found/>`, `type='cancel'`, zero results sent. Admin operations (`'room'`, `'archive'`) → the UI reports the selection as stale and re-lists. Roster `set_state` (`'item'`, id = contact) → the item is absent; the caller decides the protocol error. |
 | `InvalidArgument` | any | caller bug; do not map to a stanza error, log and close. |
 | `RoomExists` | never raised (absorbed by `room_claim`) | — |
 | `WrongState` | `room_set_config`, `room_configure`, `orphan_delete`, `room_graft` | `room_set_config` on an active room, `room_configure` on a locked room; caller bug. `orphan_delete`/`room_graft` naming the live room's archive: the admin's list snapshot is stale; re-list. |
@@ -318,6 +318,7 @@ A replacement backend must provide, in its terms:
 12. Orphan enumeration: every issued room generation that is not the live room's and holds rows, with room, generation, row count and time bounds — derived from the generation ledger and the messages, not from parsing archive ids.
 13. Guarded orphan deletion: one generation's rows only; `WrongState` on a live room's archive; user archives, mirror rows and the generation ledger untouched.
 14. Graft: in one transaction, re-key an orphaned generation's rows into the live archive keeping uid, stored `ts`, blob and per-archive order, rewriting no timestamp (so the merged archive may be sequence-ordered with `ts` not non-decreasing); re-point mirror back-references to the target archive so `redact` still cascades.
+15. Roster store: opaque owner/contact strings, items ordered by contact and groups sorted ascending and unique, `set` preserving stored `subscription`/`ask_subscribe`, pending inbound requests separate from items, `XMP_NF_ITEM` for a missing item on `set_state`, and the read/write transaction rules of Section 5.4.
 
 The port does **not** promise: row ids, insert order integers, SQL, table names, `RETURNING`-style values, or that two backends produce the same `seq`. Tests must assert order relations, never `seq` values.
 
@@ -346,7 +347,7 @@ PRAGMA journal_mode = WAL;          -- one writer, repeated readers
 PRAGMA foreign_keys = ON;           -- must be set per connection; needed for CASCADE
 PRAGMA synchronous = NORMAL;        -- durable across process crash; see 8.1 for power-loss note
 PRAGMA busy_timeout = 5000;
-PRAGMA user_version = 2;            -- migration version
+PRAGMA user_version = 3;            -- migration version
 ```
 
 ### 5.1 Messages
@@ -446,7 +447,98 @@ CREATE TABLE room_roles (
 
 The schema in this document is unreleased: `0001_init.sql` is still being written and absorbs D13, D19 and D23 directly. No migration is specified for the pre-D19/D23 draft shapes. If a development database of that shape exists, it has no production meaning — recreate it. (A future migration that had to introduce generations retroactively could not tell an orphaned room archive from a user archive by string alone, which is one more reason to ship the generation column from the first release.)
 
-Schema version 2 (`0002_generation_ledger.sql`) replaces the single high-water row per JID in `room_generations` with one row per issued generation `(jid, generation)`, backfilling `1..high-water` for existing rooms. `PRAGMA user_version` is `2`; a negative or newer version is refused on open.
+Schema version 2 (`0002_generation_ledger.sql`) replaces the single high-water row per JID in `room_generations` with one row per issued generation `(jid, generation)`, backfilling `1..high-water` for existing rooms.
+
+Schema version 3 (`0003_roster.sql`) adds the roster store tables (Section 5.4). `PRAGMA user_version` is `3`; a negative or newer version (for example 4) is refused on open. On open a fresh database (version 0) applies `0001_init` (or `0001_init_text_order` for the text-order variant) → `0002_generation_ledger` → `0003_roster`, a version-1 database upgrades `1 → 2 → 3` by applying 0002 then 0003, and a version-2 database applies only 0003. Each migration runs in its own write transaction and sets `user_version` on success; the text-order variant uses the same `0003_roster` migration.
+
+### 5.4 Roster store (schema v3)
+
+The roster store is the durable half of RFC 6121 roster/subscription state. Live presence (available/unavailable state, priorities, probes) is not stored here and stays in RAM; presence and subscription flows wait for a later slice. Like the rest of the port it is reached only through `xmp_txn`. Owner and contact strings are opaque to the store: callers pass canonical bare JIDs, and the store performs no JID canonicalization or syntax checks.
+
+#### Value types
+
+```
+RosterSubscription = 'none' | 'to' | 'from' | 'both'
+    # C: xmp_roster_subscription — XMP_ROSTER_NONE, XMP_ROSTER_TO,
+    #    XMP_ROSTER_FROM, XMP_ROSTER_BOTH
+
+RosterItem {
+  jid: BareJid,                 # contact bare JID (canonical; opaque to the store)
+  name: str | None,             # NULL when absent; NULL or "" is stored as NULL
+  groups: list[str],            # owned; unique, sorted ascending (byte order)
+  subscription: RosterSubscription,
+  ask_subscribe: bool           # outbound subscription pending ("ask='subscribe'")
+}
+RosterItems { items: list[RosterItem], count: int }   # items sorted by jid ascending
+
+free_roster_item(item)          # C: xmp_roster_item_free
+free_roster_items(items)        # C: xmp_roster_items_free
+```
+
+`subscription` and `ask_subscribe` are server-owned state; `xmp_roster_set` preserves them on an existing item. Pending inbound subscription requests are kept separately from roster items and are not touched by item removal.
+
+#### Operations
+
+All eight operations take an `xmp_txn *tx` first and an `xmp_error *err` last; `include/xmpp_persistence.h` is the authoritative signature list.
+
+```
+xmp_roster_get(tx, owner, contact, out, found, err)
+xmp_roster_list(tx, owner, out, err)
+xmp_roster_set(tx, owner, contact, name, groups, group_count, out, err)
+xmp_roster_remove(tx, owner, contact, removed, err)
+xmp_roster_set_state(tx, owner, contact, subscription, ask_subscribe, err)
+xmp_roster_pending_add(tx, owner, contact, err)
+xmp_roster_pending_remove(tx, owner, contact, removed, err)
+xmp_roster_pending_list(tx, owner, out, err)
+```
+
+Semantics:
+
+- **Arguments and outputs:** `owner` and `contact` must be non-NULL and non-empty; otherwise `XMP_INVALID_ARGUMENT`. Required output pointers must be non-NULL. All outputs are zeroed on entry and on error (failed list/item outputs are freed and zeroed). Empty lists return `items = NULL, count = 0`.
+- **Transactions:** `get`, `list`, and `pending_list` work in read or write transactions. `set`, `remove`, `set_state`, `pending_add`, and `pending_remove` require a write transaction and fail with `XMP_INVALID_ARGUMENT` in a read transaction (the `xmp_sqlite_require_write` convention). Mutations run inside the caller's write transaction; no transaction spans network I/O (callers commit before emitting stanzas).
+- **`xmp_roster_get`:** returns `XMP_OK` with `*found = false` (outputs zeroed) when absent (matching `xmp_room_get`), or `*found = true` with the full item including groups.
+- **`xmp_roster_list`:** returns all items for `owner` ordered by `jid` ascending (byte order); each item's groups are sorted ascending and unique. Empty → `items = NULL, count = 0`.
+- **`xmp_roster_set`:** inserts the item if absent with `subscription = XMP_ROSTER_NONE`, `ask_subscribe = false`; if present, preserves the stored `subscription` and `ask_subscribe` and replaces only `name` and the group set. `name` `NULL` or `""` is stored as SQL `NULL`. Groups: every input must be non-NULL and non-empty (else `XMP_INVALID_ARGUMENT`); duplicates are ignored; stored and returned sorted ascending (byte order); `group_count > 0` with `groups == NULL` → `XMP_INVALID_ARGUMENT`. Returns the stored item in `out` (including preserved state). The item, group replacement, and read-back are atomic inside the caller's transaction.
+- **`xmp_roster_remove`:** deletes the item and its groups (via cascade); `*removed` reports whether an item existed; returns `XMP_OK` either way (idempotent). Pending inbound requests for the same `(owner, contact)` are untouched.
+- **`xmp_roster_set_state`:** updates `subscription` and `ask_subscribe` on an existing item without modifying `name` or `groups`. Absent item → `XMP_NOT_FOUND` with `err->kind = XMP_NF_ITEM` and `err->id = contact`; invalid enum value → `XMP_INVALID_ARGUMENT`.
+- **`xmp_roster_pending_add`:** records an inbound pending subscription request for `(owner, contact)`; idempotent.
+- **`xmp_roster_pending_remove`:** removes one if present; `*removed` reports whether it existed; idempotent.
+- **`xmp_roster_pending_list`:** returns the pending contacts for `owner` in an `xmp_string_list` sorted ascending; empty → `items = NULL, count = 0`.
+
+#### Schema (`src/sqlite/migrations/0003_roster.sql`)
+
+```sql
+CREATE TABLE roster_items (
+  owner         TEXT NOT NULL,
+  contact       TEXT NOT NULL,
+  name          TEXT,
+  subscription  TEXT NOT NULL DEFAULT 'none'
+                CHECK (subscription IN ('none','to','from','both')),
+  ask_subscribe INTEGER NOT NULL DEFAULT 0 CHECK (ask_subscribe IN (0, 1)),
+  PRIMARY KEY (owner, contact)
+);
+
+CREATE TABLE roster_groups (
+  owner   TEXT NOT NULL,
+  contact TEXT NOT NULL,
+  grp     TEXT NOT NULL,
+  PRIMARY KEY (owner, contact, grp),
+  FOREIGN KEY (owner, contact) REFERENCES roster_items(owner, contact)
+    ON DELETE CASCADE
+);
+
+CREATE TABLE roster_pending_in (
+  owner   TEXT NOT NULL,
+  contact TEXT NOT NULL,
+  PRIMARY KEY (owner, contact)
+);
+```
+
+- `roster_items` is keyed by `(owner, contact)`; `name` is nullable; `subscription` is checked to the four RFC 6121 values and `ask_subscribe` to 0/1.
+- `roster_groups` is keyed by `(owner, contact, grp)`, carries `ON DELETE CASCADE` to `roster_items(owner, contact)` (so `foreign_keys = ON` is required, as for rooms), and cannot hold duplicate groups.
+- `roster_pending_in` is keyed by `(owner, contact)` and is independent of `roster_items` (no foreign key): a pending inbound request does not require a roster item to exist, and removing an item does not remove pending requests.
+- Owner and contact values are stored verbatim as supplied by the caller (the store never canonicalizes them); the SQLite adapter implements the operations in `src/sqlite/xmp_sqlite_roster.c` with cached prepared statements, backend-table entries, `src/xmp_api.c` wrappers, and the free helpers in `src/xmp_values.c`.
+- Migration `0003_roster` runs when a database is at version 2 (Section 5.3), so fresh databases go `0001 → 0002 → 0003` and version-1 databases upgrade `1 → 2 → 3`; the archive and room tables are unchanged. Contract tests in `tests/contract_roster.c` (`xmp_contract_roster`, called from both `xmp_contract_sqlite` and `xmp_alt_contract`) exercise the operations against both SQLite variants; the repository test count stays 7.
 
 ---
 
@@ -708,7 +800,7 @@ Both statements run in the caller's one write transaction.
 | S2S outbound queue | nowhere (D10) | Unreachable peer → synchronous bounce. Reversing this decision adds a table and an email-like bounce path. |
 | S2S inbound queue / offline messages | the archive | The archive is the store-and-forward queue: archive on accept, deliver via MAM on next bind. No second offline-spool table. |
 | Federation allowlist, DNS, cert caches | configuration / OS | Not the persistence layer's business. |
-| Roster/subscription state | (pre-existing roster store) | Out of scope here. |
+| Roster/subscription state | the roster store (Section 5.4) | Not RAM-only: durable roster items, groups, `subscription`/`ask` state and pending inbound requests are specified in the roster store section. Live presence (available/unavailable state, priorities, probes) lives in RAM. |
 
 ---
 
@@ -806,5 +898,12 @@ Contract tests (run against any adapter):
 26. `room_set_affiliation(..., 'outcast')` → reserved nick cleared; `'none'` → row gone.
 27. Kill the process mid-write on a scratch copy → reopening gives a consistent database, no half-appended message, no `uid` without a `stanza`.
 28. Swap-in check: the test suite passes unchanged against a second adapter with a different internal id scheme.
+29. Roster empty state: `get` (`found=false`), `list`, and `pending_list` on a fresh owner return empty zeroed results.
+30. Roster set: new items default to `subscription='none'`, `ask_subscribe=false`; `name` `NULL`/`""` stores as absent; groups are deduplicated and returned sorted ascending; `set` replaces the group set; `set` on an existing item preserves stored `subscription`/`ask_subscribe`; `group_count > 0` with `groups == NULL`, or any NULL/empty group, raises `InvalidArgument`.
+31. Roster list/get ordering and isolation: `list` returns items ordered by `jid` ascending and each item's groups sorted; different owners are isolated; `remove` deletes the item and its groups, reports whether it existed, is idempotent, and leaves pending inbound requests untouched.
+32. Roster state: `set_state` transitions all four subscription values and `ask_subscribe` without touching name or groups; an absent item raises `NotFound('item', contact)`; an invalid enum value raises `InvalidArgument`.
+33. Pending inbound: `pending_add`, `pending_list` (sorted ascending), and `pending_remove` are idempotent; removing a missing request reports `removed=false`; empty list is zeroed; pending state is separate from roster items.
+34. Roster reopen and transaction rules: items, groups, state and pending requests survive close/reopen; a read transaction allows `get`, `list`, and `pending_list` and rejects `set`, `remove`, `set_state`, `pending_add`, and `pending_remove` with `InvalidArgument`; invalid arguments zero outputs on error.
+35. Schema v3: open creates `roster_items`, `roster_groups`, and `roster_pending_in` with `user_version = 3`; a version-4 database is refused; a version-1 database upgrades `1 → 2 → 3` and remains usable (a roster item round-trips).
 
 Physically, `seq` must never appear in the API surface: grep the caller tree for it; if it's imported, the design has been broken.
