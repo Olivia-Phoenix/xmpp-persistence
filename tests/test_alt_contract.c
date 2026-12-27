@@ -130,6 +130,7 @@ int main(void)
     failures += xmp_contract_archive(&backend);
     failures += xmp_contract_room(&backend);
     failures += xmp_contract_admin(&backend);
+    failures += xmp_contract_roster(&backend);
     if (alt_text_order_schema_check() != 0) {
         failures++;
     }

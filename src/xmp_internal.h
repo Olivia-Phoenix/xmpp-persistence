@@ -88,6 +88,30 @@ struct xmp_backend_ops {
     xmp_status (*room_graft)(xmp_txn *tx, const char *room,
                              int64_t generation, xmp_graft_result *out,
                              xmp_error *err);
+
+    xmp_status (*roster_get)(xmp_txn *tx, const char *owner,
+                             const char *contact, xmp_roster_item *out,
+                             bool *found, xmp_error *err);
+    xmp_status (*roster_list)(xmp_txn *tx, const char *owner,
+                              xmp_roster_items *out, xmp_error *err);
+    xmp_status (*roster_set)(xmp_txn *tx, const char *owner,
+                             const char *contact, const char *name,
+                             const char *const *groups, size_t group_count,
+                             xmp_roster_item *out, xmp_error *err);
+    xmp_status (*roster_remove)(xmp_txn *tx, const char *owner,
+                                const char *contact, bool *removed,
+                                xmp_error *err);
+    xmp_status (*roster_set_state)(xmp_txn *tx, const char *owner,
+                                   const char *contact,
+                                   xmp_roster_subscription subscription,
+                                   bool ask_subscribe, xmp_error *err);
+    xmp_status (*roster_pending_add)(xmp_txn *tx, const char *owner,
+                                     const char *contact, xmp_error *err);
+    xmp_status (*roster_pending_remove)(xmp_txn *tx, const char *owner,
+                                        const char *contact, bool *removed,
+                                        xmp_error *err);
+    xmp_status (*roster_pending_list)(xmp_txn *tx, const char *owner,
+                                      xmp_string_list *out, xmp_error *err);
 };
 
 struct xmp_persistence {

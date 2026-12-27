@@ -657,3 +657,182 @@ xmp_status xmp_room_graft(xmp_txn *tx, const char *room, int64_t generation,
     }
     return status;
 }
+
+static bool roster_nonempty(const char *s)
+{
+    return s != NULL && s[0] != '\0';
+}
+
+xmp_status xmp_roster_get(xmp_txn *tx, const char *owner, const char *contact,
+                          xmp_roster_item *out, bool *found, xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (found) {
+        *found = false;
+    }
+    if (!tx || !out || !found || !roster_nonempty(owner) ||
+        !roster_nonempty(contact)) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->roster_get) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status =
+        tx->ops->roster_get(tx, owner, contact, out, found, err);
+    if (status != XMP_OK) {
+        xmp_roster_item_free(out);
+        *found = false;
+    }
+    return status;
+}
+
+xmp_status xmp_roster_list(xmp_txn *tx, const char *owner,
+                           xmp_roster_items *out, xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out || !roster_nonempty(owner)) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->roster_list) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->roster_list(tx, owner, out, err);
+    if (status != XMP_OK) {
+        xmp_roster_items_free(out);
+    }
+    return status;
+}
+
+xmp_status xmp_roster_set(xmp_txn *tx, const char *owner, const char *contact,
+                          const char *name, const char *const *groups,
+                          size_t group_count, xmp_roster_item *out,
+                          xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out || !roster_nonempty(owner) ||
+        !roster_nonempty(contact) || (group_count > 0 && !groups)) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->roster_set) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->roster_set(tx, owner, contact, name, groups,
+                                            group_count, out, err);
+    if (status != XMP_OK) {
+        xmp_roster_item_free(out);
+    }
+    return status;
+}
+
+xmp_status xmp_roster_remove(xmp_txn *tx, const char *owner,
+                             const char *contact, bool *removed,
+                             xmp_error *err)
+{
+    if (removed) {
+        *removed = false;
+    }
+    if (!tx || !removed || !roster_nonempty(owner) ||
+        !roster_nonempty(contact)) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->roster_remove) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status =
+        tx->ops->roster_remove(tx, owner, contact, removed, err);
+    if (status != XMP_OK) {
+        *removed = false;
+    }
+    return status;
+}
+
+xmp_status xmp_roster_set_state(xmp_txn *tx, const char *owner,
+                                const char *contact,
+                                xmp_roster_subscription subscription,
+                                bool ask_subscribe, xmp_error *err)
+{
+    if (!tx || !roster_nonempty(owner) || !roster_nonempty(contact) ||
+        (unsigned)subscription > (unsigned)XMP_ROSTER_BOTH) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->roster_set_state) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    return tx->ops->roster_set_state(tx, owner, contact, subscription,
+                                     ask_subscribe, err);
+}
+
+xmp_status xmp_roster_pending_add(xmp_txn *tx, const char *owner,
+                                  const char *contact, xmp_error *err)
+{
+    if (!tx || !roster_nonempty(owner) || !roster_nonempty(contact)) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->roster_pending_add) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    return tx->ops->roster_pending_add(tx, owner, contact, err);
+}
+
+xmp_status xmp_roster_pending_remove(xmp_txn *tx, const char *owner,
+                                     const char *contact, bool *removed,
+                                     xmp_error *err)
+{
+    if (removed) {
+        *removed = false;
+    }
+    if (!tx || !removed || !roster_nonempty(owner) ||
+        !roster_nonempty(contact)) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->roster_pending_remove) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status =
+        tx->ops->roster_pending_remove(tx, owner, contact, removed, err);
+    if (status != XMP_OK) {
+        *removed = false;
+    }
+    return status;
+}
+
+xmp_status xmp_roster_pending_list(xmp_txn *tx, const char *owner,
+                                   xmp_string_list *out, xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out || !roster_nonempty(owner)) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->roster_pending_list) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->roster_pending_list(tx, owner, out, err);
+    if (status != XMP_OK) {
+        xmp_string_list_free(out);
+    }
+    return status;
+}

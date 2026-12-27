@@ -136,8 +136,9 @@ static int raw_has_named_object(sqlite3 *db, const char *type,
 static int raw_check_tables(sqlite3 *db)
 {
     static const char *const expected[] = {
-        "messages", "room_affiliations", "room_config",
-        "room_generations", "room_roles", "rooms",
+        "messages",         "room_affiliations", "room_config",
+        "room_generations", "room_roles",       "rooms",
+        "roster_groups",    "roster_items",     "roster_pending_in",
     };
     sqlite3_stmt *stmt = NULL;
     const char *sql =
@@ -184,7 +185,7 @@ static int raw_open_and_check_schema(const char *path)
         return 1;
     }
 
-    if (raw_pragma_int(db, "PRAGMA user_version;", &value) != 0 || value != 2) {
+    if (raw_pragma_int(db, "PRAGMA user_version;", &value) != 0 || value != 3) {
         failed = 1;
     }
     if (!failed &&
@@ -258,7 +259,7 @@ static int test_open_refuses_newer_schema(void)
     xmp_persistence *p = (xmp_persistence *)1;
     xmp_error e;
     XMP_CHECK(xmp_test_db_path(&db, "open-newer") == 0);
-    XMP_CHECK(raw_make_db_with_user_version(db.path, 3) == 0);
+    XMP_CHECK(raw_make_db_with_user_version(db.path, 4) == 0);
     XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_UNAVAILABLE);
     XMP_CHECK(p == NULL);
     xmp_test_db_cleanup(&db);
@@ -748,14 +749,35 @@ static int test_upgrade_v1_generation_ledger(void)
     XMP_CHECK(created && room.archive != NULL &&
               strcmp(room.archive, "r@muc#4") == 0);
     xmp_room_free(&room);
+    xmp_roster_item roster_item;
+    memset(&roster_item, 0, sizeof(roster_item));
+    XMP_CHECK(xmp_roster_set(tx, "owner@x", "contact@x", "Friend", NULL, 0,
+                             &roster_item, &e) == XMP_OK);
+    XMP_CHECK(roster_item.jid != NULL &&
+              strcmp(roster_item.jid, "contact@x") == 0 &&
+              roster_item.name != NULL &&
+              strcmp(roster_item.name, "Friend") == 0);
+    xmp_roster_item_free(&roster_item);
     xmp_test_commit(tx);
+
+    xmp_txn *rtx = xmp_test_read(p);
+    bool roster_found = false;
+    memset(&roster_item, 0xAB, sizeof(roster_item));
+    XMP_CHECK(xmp_roster_get(rtx, "owner@x", "contact@x", &roster_item,
+                             &roster_found, &e) == XMP_OK);
+    XMP_CHECK(roster_found && roster_item.jid != NULL &&
+              strcmp(roster_item.jid, "contact@x") == 0 &&
+              roster_item.name != NULL &&
+              strcmp(roster_item.name, "Friend") == 0);
+    xmp_roster_item_free(&roster_item);
+    xmp_test_commit(rtx);
     xmp_close(p);
 
     int version = 0;
     XMP_CHECK(sqlite3_open_v2(db.path, &raw, SQLITE_OPEN_READONLY, NULL) ==
               SQLITE_OK);
     XMP_CHECK(raw_pragma_int(raw, "PRAGMA user_version;", &version) == 0 &&
-              version == 2);
+              version == 3);
     sqlite3_stmt *stmt = NULL;
     XMP_CHECK(sqlite3_prepare_v2(
                   raw,
@@ -802,6 +824,8 @@ static int test_free_helpers_zero_safe(void)
     xmp_role_list roles;
     xmp_orphan_list orphans;
     xmp_graft_result graft;
+    xmp_roster_item roster_item;
+    xmp_roster_items roster_items;
     xmp_error e;
 
     memset(&page, 0, sizeof(page));
@@ -813,6 +837,8 @@ static int test_free_helpers_zero_safe(void)
     memset(&roles, 0, sizeof(roles));
     memset(&orphans, 0, sizeof(orphans));
     memset(&graft, 0, sizeof(graft));
+    memset(&roster_item, 0, sizeof(roster_item));
+    memset(&roster_items, 0, sizeof(roster_items));
 
     xmp_archive_page_free(&page);
     xmp_archive_page_free(NULL);
@@ -832,6 +858,10 @@ static int test_free_helpers_zero_safe(void)
     xmp_orphan_list_free(NULL);
     xmp_graft_result_free(&graft);
     xmp_graft_result_free(NULL);
+    xmp_roster_item_free(&roster_item);
+    xmp_roster_item_free(NULL);
+    xmp_roster_items_free(&roster_items);
+    xmp_roster_items_free(NULL);
 
     memset(&e, 0xAB, sizeof(e));
     xmp_error_clear(&e);

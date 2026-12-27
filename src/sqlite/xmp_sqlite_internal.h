@@ -80,6 +80,18 @@ typedef struct {
     sqlite3_stmt *stmt_admin_orphan_delete;
     sqlite3_stmt *stmt_admin_graft_move;
     sqlite3_stmt *stmt_admin_graft_mirrors;
+
+    sqlite3_stmt *stmt_roster_item_get;
+    sqlite3_stmt *stmt_roster_item_list;
+    sqlite3_stmt *stmt_roster_item_upsert;
+    sqlite3_stmt *stmt_roster_item_state;
+    sqlite3_stmt *stmt_roster_item_delete;
+    sqlite3_stmt *stmt_roster_group_list;
+    sqlite3_stmt *stmt_roster_group_delete;
+    sqlite3_stmt *stmt_roster_group_insert;
+    sqlite3_stmt *stmt_roster_pending_insert;
+    sqlite3_stmt *stmt_roster_pending_delete;
+    sqlite3_stmt *stmt_roster_pending_list;
 } xmp_sqlite_impl;
 
 typedef struct {
@@ -221,5 +233,34 @@ xmp_status xmp_sqlite_orphan_delete(xmp_txn *tx, const char *room,
 xmp_status xmp_sqlite_room_graft(xmp_txn *tx, const char *room,
                                  int64_t generation, xmp_graft_result *out,
                                  xmp_error *err);
+
+xmp_status xmp_sqlite_prepare_roster(xmp_sqlite_impl *impl, xmp_error *err);
+void xmp_sqlite_finalize_roster(xmp_sqlite_impl *impl);
+
+xmp_status xmp_sqlite_roster_get(xmp_txn *tx, const char *owner,
+                                 const char *contact, xmp_roster_item *out,
+                                 bool *found, xmp_error *err);
+xmp_status xmp_sqlite_roster_list(xmp_txn *tx, const char *owner,
+                                  xmp_roster_items *out, xmp_error *err);
+xmp_status xmp_sqlite_roster_set(xmp_txn *tx, const char *owner,
+                                 const char *contact, const char *name,
+                                 const char *const *groups,
+                                 size_t group_count, xmp_roster_item *out,
+                                 xmp_error *err);
+xmp_status xmp_sqlite_roster_remove(xmp_txn *tx, const char *owner,
+                                    const char *contact, bool *removed,
+                                    xmp_error *err);
+xmp_status xmp_sqlite_roster_set_state(xmp_txn *tx, const char *owner,
+                                       const char *contact,
+                                       xmp_roster_subscription subscription,
+                                       bool ask_subscribe, xmp_error *err);
+xmp_status xmp_sqlite_roster_pending_add(xmp_txn *tx, const char *owner,
+                                         const char *contact, xmp_error *err);
+xmp_status xmp_sqlite_roster_pending_remove(xmp_txn *tx, const char *owner,
+                                            const char *contact,
+                                            bool *removed, xmp_error *err);
+xmp_status xmp_sqlite_roster_pending_list(xmp_txn *tx, const char *owner,
+                                          xmp_string_list *out,
+                                          xmp_error *err);
 
 #endif

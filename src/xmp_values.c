@@ -125,3 +125,33 @@ void xmp_graft_result_free(xmp_graft_result *result)
     free(result->target);
     memset(result, 0, sizeof(*result));
 }
+
+void xmp_roster_item_free(xmp_roster_item *item)
+{
+    if (!item) {
+        return;
+    }
+    free(item->jid);
+    free(item->name);
+    if (item->groups) {
+        for (size_t i = 0; i < item->group_count; i++) {
+            free(item->groups[i]);
+        }
+        free(item->groups);
+    }
+    memset(item, 0, sizeof(*item));
+}
+
+void xmp_roster_items_free(xmp_roster_items *items)
+{
+    if (!items) {
+        return;
+    }
+    if (items->items) {
+        for (size_t i = 0; i < items->count; i++) {
+            xmp_roster_item_free(&items->items[i]);
+        }
+        free(items->items);
+    }
+    memset(items, 0, sizeof(*items));
+}

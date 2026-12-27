@@ -27,7 +27,7 @@
 #include <unistd.h>
 #endif
 
-#define XMP_SQLITE_SCHEMA_VERSION 2
+#define XMP_SQLITE_SCHEMA_VERSION 3
 
 xmp_sqlite_txn *xmp_sqlite_tx(xmp_txn *tx)
 {
@@ -737,6 +737,14 @@ static xmp_status sqlite_apply_migrations(xmp_sqlite_impl *impl,
         if (status != XMP_OK) {
             return status;
         }
+        version = 2;
+    }
+    if (version == 2) {
+        xmp_status status =
+            sqlite_apply_migration(impl, "0003_roster", 3, err);
+        if (status != XMP_OK) {
+            return status;
+        }
     }
     return XMP_OK;
 }
@@ -749,6 +757,7 @@ static void sqlite_impl_teardown(xmp_sqlite_impl *impl)
     xmp_sqlite_finalize_archive(impl);
     xmp_sqlite_finalize_room(impl);
     xmp_sqlite_finalize_admin(impl);
+    xmp_sqlite_finalize_roster(impl);
     if (impl->shared) {
         xs_close(impl->shared);
         impl->shared = NULL;
@@ -960,6 +969,14 @@ static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
     .orphan_list = xmp_sqlite_orphan_list,
     .orphan_delete = xmp_sqlite_orphan_delete,
     .room_graft = xmp_sqlite_room_graft,
+    .roster_get = xmp_sqlite_roster_get,
+    .roster_list = xmp_sqlite_roster_list,
+    .roster_set = xmp_sqlite_roster_set,
+    .roster_remove = xmp_sqlite_roster_remove,
+    .roster_set_state = xmp_sqlite_roster_set_state,
+    .roster_pending_add = xmp_sqlite_roster_pending_add,
+    .roster_pending_remove = xmp_sqlite_roster_pending_remove,
+    .roster_pending_list = xmp_sqlite_roster_pending_list,
 };
 
 xmp_status xmp_sqlite_open_variant(const char *path,
@@ -1046,6 +1063,10 @@ xmp_status xmp_sqlite_open_variant(const char *path,
     if (status != XMP_OK) {
         goto fail;
     }
+    status = xmp_sqlite_prepare_roster(impl, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
 
     xp_mutex_init(&impl->mutex);
     xp_mutex_init(&impl->ref_mutex);
@@ -1062,6 +1083,7 @@ fail:
     xmp_sqlite_finalize_archive(impl);
     xmp_sqlite_finalize_room(impl);
     xmp_sqlite_finalize_admin(impl);
+    xmp_sqlite_finalize_roster(impl);
     if (impl->shared) {
         xs_close(impl->shared);
         impl->shared = NULL;

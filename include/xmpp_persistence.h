@@ -36,7 +36,8 @@ typedef enum {
     XMP_NF_FILTER,
     XMP_NF_ROOM,
     XMP_NF_UID,
-    XMP_NF_ARCHIVE
+    XMP_NF_ARCHIVE,
+    XMP_NF_ITEM
 } xmp_not_found_kind;
 
 typedef struct {
@@ -323,6 +324,53 @@ xmp_status xmp_orphan_delete(xmp_txn *tx, const char *room, int64_t generation,
                              int64_t *deleted, xmp_error *err);
 xmp_status xmp_room_graft(xmp_txn *tx, const char *room, int64_t generation,
                           xmp_graft_result *out, xmp_error *err);
+
+typedef enum {
+    XMP_ROSTER_NONE = 0,
+    XMP_ROSTER_TO = 1,
+    XMP_ROSTER_FROM = 2,
+    XMP_ROSTER_BOTH = 3
+} xmp_roster_subscription;
+
+typedef struct {
+    char *jid;                     /* contact bare JID (opaque to the store) */
+    char *name;                    /* NULL when absent */
+    char **groups;                 /* owned; sorted ascending, unique */
+    size_t group_count;
+    xmp_roster_subscription subscription;
+    bool ask_subscribe;
+} xmp_roster_item;
+
+typedef struct {
+    xmp_roster_item *items;        /* sorted by jid ascending */
+    size_t count;
+} xmp_roster_items;
+
+void xmp_roster_item_free(xmp_roster_item *item);
+void xmp_roster_items_free(xmp_roster_items *items);
+
+xmp_status xmp_roster_get(xmp_txn *tx, const char *owner, const char *contact,
+                          xmp_roster_item *out, bool *found, xmp_error *err);
+xmp_status xmp_roster_list(xmp_txn *tx, const char *owner,
+                           xmp_roster_items *out, xmp_error *err);
+xmp_status xmp_roster_set(xmp_txn *tx, const char *owner, const char *contact,
+                          const char *name, const char *const *groups,
+                          size_t group_count, xmp_roster_item *out,
+                          xmp_error *err);
+xmp_status xmp_roster_remove(xmp_txn *tx, const char *owner,
+                             const char *contact, bool *removed,
+                             xmp_error *err);
+xmp_status xmp_roster_set_state(xmp_txn *tx, const char *owner,
+                                const char *contact,
+                                xmp_roster_subscription subscription,
+                                bool ask_subscribe, xmp_error *err);
+xmp_status xmp_roster_pending_add(xmp_txn *tx, const char *owner,
+                                  const char *contact, xmp_error *err);
+xmp_status xmp_roster_pending_remove(xmp_txn *tx, const char *owner,
+                                     const char *contact, bool *removed,
+                                     xmp_error *err);
+xmp_status xmp_roster_pending_list(xmp_txn *tx, const char *owner,
+                                   xmp_string_list *out, xmp_error *err);
 
 #ifdef __cplusplus
 }

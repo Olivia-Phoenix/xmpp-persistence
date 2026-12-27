@@ -7,8 +7,9 @@ int main(void)
     int archive_failures = xmp_contract_archive(&backend);
     int room_failures = xmp_contract_room(&backend);
     int admin_failures = xmp_contract_admin(&backend);
+    int roster_failures = xmp_contract_roster(&backend);
     return (archive_failures == 0 && room_failures == 0 &&
-            admin_failures == 0)
+            admin_failures == 0 && roster_failures == 0)
                ? 0
                : 1;
 }
