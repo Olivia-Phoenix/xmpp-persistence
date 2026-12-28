@@ -1,7 +1,8 @@
 # AGENTS.md — xmpp-persistence
 
-C11 persistence library for XMPP message archives, room state, orphan
-administration and the RFC 6121 roster/pending-subscription store, implementing
+C11 persistence library for XMPP message archives (including the pending
+offline-message flag), room state, orphan administration and the RFC 6121
+roster/pending-subscription store, implementing
 `docs/xmpp-persistence-spec.md`; implementation plan is
 `docs/superpowers/plans/2026-12-24-xmpp-persistence.md`. SQLite 3.55.0 and the
 connection/statement helpers come from sibling `xmpp-sqlite` (`XMPP_SQLITE_DIR`,
@@ -22,7 +23,8 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   tests (`tests/contract_*.c`) include only public headers; the archive test validates
   the canonical UID shape locally. `tests/contract_roster.c` (`xmp_contract_roster`)
   implements the roster cases and is called by both `xmp_contract_sqlite` and
-  `xmp_alt_contract`; the test count stays 7.
+  `xmp_alt_contract`; `tests/contract_archive.c` adds the offline-flag and
+  `xmp_offline_take` contract cases (both variants); the test count stays 7.
 - **Roster store (schema v3):** public types `xmp_roster_subscription`
   (`XMP_ROSTER_NONE`/`TO`/`FROM`/`BOTH`), `xmp_roster_item` (`jid`, nullable
   `name`, sorted unique `groups`, `subscription`, `ask_subscribe`), `xmp_roster_items`
@@ -42,12 +44,37 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   pending inbound requests are a separate list/table. Schema `0003_roster.sql`
   adds `roster_items` PK `(owner, contact)`, `roster_groups` PK `(owner, contact,
   grp)` with FK to `roster_items` `ON DELETE CASCADE`, and `roster_pending_in` PK
-  `(owner, contact)`. `XMP_SQLITE_SCHEMA_VERSION` is 3: fresh DB applies
-  0001→0002→0003, v1 upgrades `1→2→3`, v2 applies 0003, negative/newer (4)
-  versions are refused. New `src/sqlite/xmp_sqlite_roster.c` holds cached
+  `(owner, contact)`. New `src/sqlite/xmp_sqlite_roster.c` holds cached
   prepared statements (`prepare_roster`/`finalize_roster`), backend ops,
   `xmp_api.c` wrappers and `xmp_values.c` frees; `tests/test_sqlite_open.c`
-  expects `user_version` 3 and the three roster tables.
+  checks the three roster tables.
+- **Offline pending flag (schema v4):** `xmp_new_message` gains a trailing
+  `bool offline` (false stores an ordinary archive row; true marks the row
+  pending offline delivery for its archive); `xmp_append` stores it and a
+  duplicate uid leaves the existing row's flag untouched (`stored = false`,
+  stored ts returned). `xmp_offline_take(tx, archive, max_items, max_bytes,
+  out, err)` (public header `include/xmpp_persistence.h`) requires a write
+  transaction (`XMP_INVALID_ARGUMENT` on read tx, NULL tx/out, NULL/empty
+  archive, `max_items == 0` or `max_bytes == 0`); `max_items` is clamped to
+  the page maximum (1000). It selects rows with `offline = 1` for `archive` in
+  `seq` order, claiming at most `max_items` and at most `max_bytes` of stored
+  stanza bytes, always returning the first returnable row even when it alone
+  exceeds `max_bytes`; pending rows with no stanza (redacted) are cleared and
+  skipped without counting; claimed rows have `offline` cleared after the
+  SELECT statement is reset, inside the caller's transaction (at-most-once
+  delivery). `out` has the `xmp_archive_page` shape (`uid`, `ts`, `with_jid`,
+  `body`, stanza copy); `complete` is true iff no pending row remains for the
+  archive after the call (empty queue/missing archive -> empty, `complete =
+  true`); `has_items`/`first_uid`/`last_uid` describe the returned items; on
+  error `out` is zeroed and the caller rolls back. Offline rows are ordinary
+  rows for `xmp_page`/`xmp_bounds`/`xmp_redact`/`xmp_trim`. Schema
+  `0004_offline.sql` adds `messages.offline INTEGER NOT NULL DEFAULT 0` and
+  partial index `ix_messages_offline (archive, seq) WHERE offline = 1`.
+  `XMP_SQLITE_SCHEMA_VERSION` is 4: fresh DB applies 0001→0002→0003→0004, v1
+  upgrades `1→2→3→4`, v2 `2→3→4`, v3 applies 0004, negative/newer (5)
+  versions are refused; existing rows upgrade with `offline = 0`.
+  `tests/test_sqlite_open.c` expects `user_version` 4, the `messages.offline`
+  column, `ix_messages_offline`, and a v3→v4 upgrade preserving rows.
 - **Platform shim:** local `src/xmp_platform.c`/`.h` were removed; `xp_mutex` is
   used in `src/sqlite/xmp_sqlite_internal.h`/`xmp_sqlite.c`. `test_sqlite_open`,
   `test_alt_contract`, and `test_internal` link `xmpp_platform` explicitly (they
@@ -64,4 +91,4 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
 - **Runtime invariants:** one process per DB via exclusive `<path>.lock`; one
   serialized writer plus per-read-transaction connections; WAL is verified at open;
   `synchronous=FULL` (deliberate for D7), `foreign_keys=ON`, `busy_timeout=5000`,
-  `user_version=3`. Commit before emit/ack; never hold a write txn across network I/O.
+  `user_version=4`. Commit before emit/ack; never hold a write txn across network I/O.

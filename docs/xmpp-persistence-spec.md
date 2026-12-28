@@ -50,6 +50,7 @@ Statuses: **settled** — Olivia decided. **default** — proposed in the design
 | D22 | A mirror row carries a back-reference to its source `(archive, uid)`. `redact` on the source cascades to every mirror row; the room archive is the copy of record; mirror rows are trimmable. | default |
 | D23 | Room archives are generational. A room's archive id is `<room bare JID>#<decimal generation>`; `room_claim` allocates the next generation from a per-JID high-water mark that `room_destroy` and the sweep never reset. A recreated room starts an empty archive under a new id, so a cursor, `filter_ids` entry or timestamp from the old room resolves to `NotFound` in the new one. The generation is internal and never on the wire: stanza-id `by` stays the room's bare JID. Old generations persist until an administrator deletes or grafts them (D14, D24). | settled |
 | D24 | The administration operations of D14 are guarded and preserve identity. An *orphan* is an issued generation that is not the live room's, with at least one row; the set is derived from `room_generations`, never from parsing an archive id. `orphan_delete` removes one orphaned generation's `messages` rows only: it refuses the live room's archive (`WrongState`), never touches user archives or the ledger. `room_graft` re-keys an orphaned generation's rows into the live room's archive in place, preserving `uid`, stored `ts`, stanza bytes and `seq` order; it rewrites no timestamp, so a grafted archive is ordered by `seq` and may be `ts`-non-monotonic (Section 6.7). It re-points mirror `origin_archive` to the target so `redact` still cascades. Both take `(room, generation)`, not an `ArchiveId`. | default |
+| D25 | Pending offline messages are ordinary archive rows flagged by `messages.offline` (schema v4), not a separate spool table. `xmp_offline_take` claims rows with `offline = 1` of one archive in `seq` order inside the caller's write transaction (at most `max_items` and `max_bytes` of stored stanza bytes, first returnable row always returned even if oversize), then clears `offline` on the rows it claimed once the scan statement is reset. Delivery is at-most-once: a claimed row is never returned again, including after a restart; a row is never returned twice and a claimed batch lost in flight stays archived but is no longer pending. Pending rows with no stanza (redacted) are cleared and skipped without counting or returning, so a take never returns an empty page with `complete = false` while a returnable pending row exists; `complete` is true iff no pending row remains for the archive after the call. `offline` rows are otherwise ordinary rows for `page`, `bounds`, `redact` and `trim`. | default |
 
 ---
 
@@ -79,7 +80,8 @@ BareJid     = str    # canonical bare JID
 ```
 Kind              = 'chat' | 'groupchat'   # 'groupchat' ⇔ a room-archive row or a mirror of one
 NewMessage        { kind: Kind, with_jid: BareJid, ts: Timestamp, stanza: StanzaBlob, body: str | None,
-                    mirror_of: tuple[ArchiveId, StanzaUid] | None }   # non-None only on a mirror row
+                    mirror_of: tuple[ArchiveId, StanzaUid] | None,   # non-None only on a mirror row
+                    offline: bool }   # True = pending offline message (D25); False = ordinary row
 ArchivedMessage   { uid: StanzaUid, ts: Timestamp, with_jid: BareJid,
                     stanza: StanzaBlob | None, body: str | None }   # stanza None ⇔ redacted
 AppendResult      { stored: bool, ts: Timestamp }
@@ -104,7 +106,7 @@ Role              = 'moderator' | 'participant' | 'visitor' | None
 - user archive, mirrored groupchat message → the room's bare JID
 - room archive → the sending occupant's bare JID
 
-`kind` and `mirror_of` are likewise the caller's: `mirror_of=(room, room_uid)` on a mirror row, `None` everywhere else; `kind='groupchat'` on room-archive rows and mirror rows, `'chat'` on all other user-archive rows. `ArchivedMessage` carries neither — the blob's `type` already says it, the layer never routes on them, and they exist only for the D21 filter and the D22 cascade.
+`kind` and `mirror_of` are likewise the caller's: `mirror_of=(room, room_uid)` on a mirror row, `None` everywhere else; `kind='groupchat'` on room-archive rows and mirror rows, `'chat'` on all other user-archive rows. `ArchivedMessage` carries neither — the blob's `type` already says it, the layer never routes on them, and they exist only for the D21 filter and the D22 cascade. `offline` is also the caller's: `True` marks the new row pending offline delivery for its archive, `False` stores an ordinary archive row (the default for rows written before schema v4 and for every non-offline caller).
 
 **How the uid and the blob relate.** The stanza-id is part of the blob, so the uid must exist before the blob is serialized: `uid = new_uid()`, inject `<stanza-id xmlns='urn:xmpp:sid:0' id='uid' by='<archive owner bare JID>'/>`, serialize, append. One uid per stored item; anything the server later shows the client for that item — `<result id>`, RSM `<first>`/`<last>`, the live stanza's `<stanza-id/>` — is the same string byte for byte.[^1][^2] A mirror row is a second item in a second archive, so it gets its own `uid` and its own `<stanza-id/>` (`by` = the user's bare JID); the room's `<stanza-id/>` stays in that blob because its `by` differs. Both ids are stable; clients correlate the two copies on the pair or on `<origin-id/>`.[^21]
 
@@ -140,8 +142,19 @@ append(tx, archive: ArchiveId, uid: StanzaUid, entry: NewMessage) -> AppendResul
     Insert if absent. If uid already exists in this archive: return stored=False and the
     stored ts (no error). If uid exists in a different archive: raise InvalidArgument.
     Returns the ts actually stored (which may exceed entry.ts — Section 6.1).
-    Stores entry.kind and, when present, the entry.mirror_of back-reference. No existence
-    check on a mirror's source: it may be trimmed later (Section 6.6).
+    Stores entry.kind, entry.offline (D25) and, when present, the entry.mirror_of
+    back-reference; a duplicate-uid append leaves the existing row's offline flag
+    unchanged. No existence check on a mirror's source: it may be trimmed later (Section 6.6).
+
+offline_take(tx, archive: ArchiveId, max_items: int, max_bytes: int) -> ArchivePage
+    Write transaction only. Claims pending rows (offline = 1) of archive in seq order:
+    at most max_items (>= 1, clamped to MAX_PAGE 1000) and at most max_bytes (>= 1)
+    of stored stanza bytes, always returning the first returnable pending row even
+    when it alone exceeds max_bytes. Clears offline on the rows claimed (and on any
+    pending row with no stanza, which is skipped and not counted or returned).
+    complete is true iff no pending row remains for archive after the call. Empty or
+    missing archive returns an empty page with complete = true. On error out is
+    zeroed and the caller rolls back. Details in Sections 5.5 and 6.8.
 
 page(tx, archive: ArchiveId, q: ArchiveQuery) -> ArchivePage
     Read-only. Eager: all id resolution happens before a page is returned, so the caller can
@@ -319,6 +332,7 @@ A replacement backend must provide, in its terms:
 13. Guarded orphan deletion: one generation's rows only; `WrongState` on a live room's archive; user archives, mirror rows and the generation ledger untouched.
 14. Graft: in one transaction, re-key an orphaned generation's rows into the live archive keeping uid, stored `ts`, blob and per-archive order, rewriting no timestamp (so the merged archive may be sequence-ordered with `ts` not non-decreasing); re-point mirror back-references to the target archive so `redact` still cascades.
 15. Roster store: opaque owner/contact strings, items ordered by contact and groups sorted ascending and unique, `set` preserving stored `subscription`/`ask_subscribe`, pending inbound requests separate from items, `XMP_NF_ITEM` for a missing item on `set_state`, and the read/write transaction rules of Section 5.4.
+16. Offline pending flag: a per-row `offline` flag stored and returned per `NewMessage.offline` (default false), untouched by a duplicate-uid append; `offline_take` claims only flagged rows in archive order within the caller's write transaction, clearing the flag on claimed (and skipped stanza-less) rows so a row is returned at most once, honoring `max_items`/`max_bytes` with the first-returnable-row guarantee and reporting `complete` true iff no pending row remains (Sections 5.5, 6.8).
 
 The port does **not** promise: row ids, insert order integers, SQL, table names, `RETURNING`-style values, or that two backends produce the same `seq`. Tests must assert order relations, never `seq` values.
 
@@ -347,7 +361,7 @@ PRAGMA journal_mode = WAL;          -- one writer, repeated readers
 PRAGMA foreign_keys = ON;           -- must be set per connection; needed for CASCADE
 PRAGMA synchronous = FULL;          -- deliberate: commit survives power loss (D7, see 8.1)
 PRAGMA busy_timeout = 5000;
-PRAGMA user_version = 3;            -- migration version
+PRAGMA user_version = 4;            -- migration version
 ```
 
 ### 5.1 Messages
@@ -364,6 +378,7 @@ CREATE TABLE messages (
   stanza   BLOB,                         -- NULL ⇔ redacted
   origin_archive TEXT,                   -- mirror rows: the room archive they copy …
   origin_uid     TEXT,                   -- … and the source row's uid; no FK (source may be trimmed)
+  offline        INTEGER NOT NULL DEFAULT 0,  -- 1 = pending offline message (D25)
   CHECK ((origin_archive IS NULL) = (origin_uid IS NULL))
 );
 
@@ -373,11 +388,13 @@ CREATE INDEX ix_messages_archive_with ON messages (archive, with_jid, seq);
 CREATE INDEX ix_messages_archive_kind ON messages (archive, kind, seq);
 CREATE INDEX ix_messages_origin       ON messages (origin_archive, origin_uid)
                                       WHERE origin_uid IS NOT NULL;
+CREATE INDEX ix_messages_offline      ON messages (archive, seq) WHERE offline = 1;
 ```
 
 - `AUTOINCREMENT` is mandatory. Plain `INTEGER PRIMARY KEY` reuses `max(rowid)+1` after deletion of the highest row, which would reissue a `seq` and could re-order a partially-paged archive.[^6]
 - `uid` is a plain `TEXT`; the `UNIQUE` index gives the global uniqueness check (D16).
 - `kind` and `origin_*` are written by the adapter from `NewMessage`; the `DEFAULT 'chat'` exists only so a migration over an existing table has a value. `origin_uid` deliberately has no foreign key: the full uuid already identifies a row uniquely, and trimming the source must not block or cascade on the mirrors (D22).
+- `offline` is written by the adapter from `NewMessage.offline` (`1` pending offline message, `0` ordinary row; `DEFAULT 0` so pre-v4 rows upgrade as ordinary). The partial index `ix_messages_offline (archive, seq) WHERE offline = 1` serves `offline_take`'s ordered scan; `offline` is cleared to `0` when `offline_take` claims the row (Section 6.8, D25).
 - Optional hardening, safe because the writer is serialized — reject any attempt to break monotonicity:
   ```sql
   CREATE TRIGGER trg_messages_ts_monotonic
@@ -449,7 +466,7 @@ The schema in this document is unreleased: `0001_init.sql` is still being writte
 
 Schema version 2 (`0002_generation_ledger.sql`) replaces the single high-water row per JID in `room_generations` with one row per issued generation `(jid, generation)`, backfilling `1..high-water` for existing rooms.
 
-Schema version 3 (`0003_roster.sql`) adds the roster store tables (Section 5.4). `PRAGMA user_version` is `3`; a negative or newer version (for example 4) is refused on open. On open a fresh database (version 0) applies `0001_init` (or `0001_init_text_order` for the text-order variant) → `0002_generation_ledger` → `0003_roster`, a version-1 database upgrades `1 → 2 → 3` by applying 0002 then 0003, and a version-2 database applies only 0003. Each migration runs in its own write transaction and sets `user_version` on success; the text-order variant uses the same `0003_roster` migration.
+Schema version 3 (`0003_roster.sql`) adds the roster store tables (Section 5.4). Schema version 4 (`0004_offline.sql`) adds the `messages.offline` pending-offline flag and `ix_messages_offline` partial index (Section 5.1, 5.5, D25). `PRAGMA user_version` is `4`; a negative or newer version (for example 5) is refused on open. On open a fresh database (version 0) applies `0001_init` (or `0001_init_text_order` for the text-order variant) → `0002_generation_ledger` → `0003_roster` → `0004_offline`, a version-1 database upgrades `1 → 2 → 3 → 4` by applying 0002 then 0003 then 0004, a version-2 database applies 0003 then 0004, and a version-3 database applies only 0004. Each migration runs in its own write transaction and sets `user_version` on success; the text-order variant uses the same `0003_roster` and `0004_offline` migrations.
 
 ### 5.4 Roster store (schema v3)
 
@@ -538,7 +555,40 @@ CREATE TABLE roster_pending_in (
 - `roster_groups` is keyed by `(owner, contact, grp)`, carries `ON DELETE CASCADE` to `roster_items(owner, contact)` (so `foreign_keys = ON` is required, as for rooms), and cannot hold duplicate groups.
 - `roster_pending_in` is keyed by `(owner, contact)` and is independent of `roster_items` (no foreign key): a pending inbound request does not require a roster item to exist, and removing an item does not remove pending requests.
 - Owner and contact values are stored verbatim as supplied by the caller (the store never canonicalizes them); the SQLite adapter implements the operations in `src/sqlite/xmp_sqlite_roster.c` with cached prepared statements, backend-table entries, `src/xmp_api.c` wrappers, and the free helpers in `src/xmp_values.c`.
-- Migration `0003_roster` runs when a database is at version 2 (Section 5.3), so fresh databases go `0001 → 0002 → 0003` and version-1 databases upgrade `1 → 2 → 3`; the archive and room tables are unchanged. Contract tests in `tests/contract_roster.c` (`xmp_contract_roster`, called from both `xmp_contract_sqlite` and `xmp_alt_contract`) exercise the operations against both SQLite variants; the repository test count stays 7.
+- Migration `0003_roster` runs when a database is at version 2 (Section 5.3), so fresh databases go `0001 → 0002 → 0003 → 0004` and version-1 databases upgrade `1 → 2 → 3 → 4`; the archive and room tables are unchanged by 0003. Contract tests in `tests/contract_roster.c` (`xmp_contract_roster`, called from both `xmp_contract_sqlite` and `xmp_alt_contract`) exercise the operations against both SQLite variants; the repository test count stays 7.
+
+### 5.5 Offline pending flag (schema v4)
+
+Offline messages are ordinary archive rows marked pending by the `messages.offline` column (D25); there is no second spool table. The C API is in `include/xmpp_persistence.h`:
+
+- `xmp_new_message` gains a trailing `bool offline` (`false` for every non-offline caller); `xmp_append` stores it as `offline = 1` or `0`. A duplicate-uid append (`stored = false`) returns the stored ts and leaves the existing row's flag untouched.
+- `xmp_offline_take(tx, archive, max_items, max_bytes, out, err)` (the port operation `offline_take` of Section 4.2) claims pending rows of `archive` in `seq` order in the caller's write transaction and clears `offline` on them.
+
+```sql
+SELECT uid, ts, with_jid, body, stanza FROM messages
+WHERE archive = :A AND offline = 1 ORDER BY seq ASC;
+-- scan with the partial index ix_messages_offline; reset the statement
+UPDATE messages SET offline = 0 WHERE uid = :uid;   -- for each claimed row
+SELECT 1 FROM messages WHERE archive = :A AND offline = 1 LIMIT 1;  -- complete?
+```
+
+Semantics (pinned by `tests/contract_archive.c` in both SQLite variants):
+
+- **Transaction:** requires a write transaction and a backend that implements `offline_take`; a read transaction, `NULL` `tx`/`out`, `NULL` or empty `archive`, `max_items == 0` or `max_bytes == 0` → `XMP_INVALID_ARGUMENT`. `max_items` is clamped to `MAX_PAGE` (1000). On any error `out` is zeroed and the transaction is left for the caller to roll back.
+- **Order and limits:** rows are claimed in ascending `seq` order across independent archives. The scan stops at `max_items` claimed rows or before a row whose stored stanza bytes would push the total over `max_bytes`; the first returnable row is always claimed even when it alone exceeds `max_bytes`.
+- **Stanza-less rows:** a pending row with `stanza IS NULL` (or zero-length) is redacted; it is cleared (`offline = 0`) and skipped, not counted or returned. The first-returnable-row guarantee means a take never returns an empty page with `complete = false`: if returnable pending rows remain, at least the first is returned.
+- **Clearing and at-most-once:** `offline` is cleared only after the SELECT statement is reset (never while it is stepping, which is SQLite-documented undefined behavior and interacts badly with the partial index), inside the same write transaction. The UPDATEs happen before the `complete` probe. A claimed row is never returned by a later take, including after reopen/restart; a batch that is committed and then lost in flight is at-most-once (the rows stay archived as ordinary rows, no longer pending).
+- **Result:** `xmp_archive_page` shape (`items`, `count`, `complete`, `has_items`, `first_uid`, `last_uid`), with copies of `uid`, `ts`, `with_jid`, `body`, `stanza`. `complete` is true iff no row with `offline = 1` remains for `archive` after the call; an empty queue, an archive containing only non-offline rows, or an unknown archive returns an empty page with `complete = true` and `has_items = false` (first/last uid empty).
+- **Other operations:** an offline row is an ordinary row for `page`, `bounds`, `redact`, `trim` and `purge_archive` (MAM sees pending offline rows; `redact` clears `stanza`/`body` but not `offline`, so a later take skips and clears it).
+
+Schema `0004_offline.sql`:
+
+```sql
+ALTER TABLE messages ADD COLUMN offline INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX ix_messages_offline ON messages (archive, seq) WHERE offline = 1;
+```
+
+Fresh databases create all four schema versions; existing schema-v3 rows get `offline = 0`; schema-v1/v2 databases upgrade through the chain (Section 5.3); negative or newer versions (5+) are refused.
 
 ---
 
@@ -549,8 +599,8 @@ CREATE TABLE roster_pending_in (
 ```
 ts_eff = max(entry.ts, SELECT COALESCE(MAX(ts), 0) FROM messages WHERE archive = A)
 
-INSERT INTO messages (uid, archive, ts, with_jid, kind, body, stanza, origin_archive, origin_uid)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+INSERT INTO messages (uid, archive, ts, with_jid, kind, body, stanza, origin_archive, origin_uid, offline)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
 ON CONFLICT(uid) DO NOTHING;
 
 if changes() == 1: return AppendResult(stored=True, ts=ts_eff)
@@ -560,7 +610,7 @@ else:
   return AppendResult(stored=False, ts=row.ts)
 ```
 
-`stored=False` is the idempotency path: a retried append (crash recovery, or a client's stanza retransmitted through stream management) does not produce a second row. One uid means one message, forever.[^9] `seq` is omitted from the INSERT and assigned by `AUTOINCREMENT`.
+`stored=False` is the idempotency path: a retried append (crash recovery, or a client's stanza retransmitted through stream management) does not produce a second row. One uid means one message, forever.[^9] `seq` is omitted from the INSERT and assigned by `AUTOINCREMENT`. `entry.offline` is stored as `offline = 1`/`0`; a duplicate-uid append returns before modifying the row and leaves the stored flag unchanged.
 
 ### 6.2 page
 
@@ -790,6 +840,32 @@ Both statements run in the caller's one write transaction.
 
 ---
 
+### 6.8 Offline take
+
+`offline_take` claims pending offline messages in archive order inside the caller's write transaction (D25, Section 5.5). It reads rows with `offline = 1` for one archive through `ix_messages_offline` in ascending `seq` order, buffers row copies, resets the scan statement, and only then clears `offline` on every claimed and skipped row:
+
+```
+lim = min(max_items, MAX_PAGE)
+for each row in SELECT uid, ts, with_jid, body, stanza FROM messages
+                WHERE archive = :A AND offline = 1 ORDER BY seq ASC:
+    if stanza is NULL or zero-length: remember uid to clear; continue   # skipped, not counted
+    if got > 0 and (got == lim or bytes > max_bytes or len > max_bytes - bytes): break
+    append row copy (uid, ts, with_jid, body, stanza); bytes += len; got += 1
+    if got == lim: break
+reset SELECT
+UPDATE messages SET offline = 0 WHERE uid = :uid    # each claimed row and each skipped uid
+complete = NOT EXISTS (SELECT 1 FROM messages WHERE archive = :A AND offline = 1)
+return ArchivePage(items, complete, first_uid, last_uid)
+```
+
+- The limit check applies only once at least one row is claimed, which is the first-returnable-row guarantee: a single leading pending row larger than `max_bytes` is returned alone and later rows stay pending; a take never returns an empty page with `complete = false` while a returnable pending row exists.
+- The clears happen only after the SELECT is reset (SQLite-documented undefined behavior to modify rows being read by the active scan, aggravated by the partial index) and before the `complete` probe, all inside the caller's transaction. If the caller rolls back, every row stays pending; once committed, a row is never returned again (at-most-once, D25). A crash between commit and emission loses only the claimed batch: those rows remain in the archive with `offline = 0`.
+- Skipped stanza-less (redacted) pending rows are cleared, consume neither `max_items` nor `max_bytes`, and are not returned. `max_items` and `max_bytes` count returned rows and stored stanza bytes only.
+- `offline_take` has no cursor, filter or RSM arguments and never raises `NotFound`: an unknown archive (or one with no pending rows) returns an empty page with `complete = true`, `has_items = false`.
+- On any store error `out` is zeroed and the transaction is left to the caller to roll back; a partial batch is never reported as success.
+
+---
+
 ## 7. Deliberately not persisted
 
 | State | Lives in | Why this is safe |
@@ -798,7 +874,7 @@ Both statements run in the caller's one write transaction.
 | Occupant list, presence, join/leave ordering | RAM | Rebuilt on rejoin; non-occupant rules clean up ghosts (6.5). |
 | Locked-room config timers | room row + `config_deadline_ts` | The deadline is the one timer that must survive: it is what the sweep reads after a restart. |
 | S2S outbound queue | nowhere (D10) | Unreachable peer → synchronous bounce. Reversing this decision adds a table and an email-like bounce path. |
-| S2S inbound queue / offline messages | the archive | The archive is the store-and-forward queue: archive on accept, deliver via MAM on next bind. No second offline-spool table. |
+| S2S inbound queue / offline messages | the archive (`messages.offline` flag, D25) | The archive is the store-and-forward queue: archive on accept/offline decision, pending rows flagged `offline = 1` and claimed by `offline_take` on next availability; MAM later sees the same rows. No second offline-spool table. |
 | Federation allowlist, DNS, cert caches | configuration / OS | Not the persistence layer's business. |
 | Roster/subscription state | the roster store (Section 5.4) | Not RAM-only: durable roster items, groups, `subscription`/`ask` state and pending inbound requests are specified in the roster store section. Live presence (available/unavailable state, priorities, probes) lives in RAM. |
 
@@ -904,6 +980,9 @@ Contract tests (run against any adapter):
 32. Roster state: `set_state` transitions all four subscription values and `ask_subscribe` without touching name or groups; an absent item raises `NotFound('item', contact)`; an invalid enum value raises `InvalidArgument`.
 33. Pending inbound: `pending_add`, `pending_list` (sorted ascending), and `pending_remove` are idempotent; removing a missing request reports `removed=false`; empty list is zeroed; pending state is separate from roster items.
 34. Roster reopen and transaction rules: items, groups, state and pending requests survive close/reopen; a read transaction allows `get`, `list`, and `pending_list` and rejects `set`, `remove`, `set_state`, `pending_add`, and `pending_remove` with `InvalidArgument`; invalid arguments zero outputs on error.
-35. Schema v3: open creates `roster_items`, `roster_groups`, and `roster_pending_in` with `user_version = 3`; a version-4 database is refused; a version-1 database upgrades `1 → 2 → 3` and remains usable (a roster item round-trips).
+35. Schema v4: fresh open creates the roster tables (`roster_items`, `roster_groups`, `roster_pending_in`), adds `messages.offline` and the partial index `ix_messages_offline`, and sets `user_version = 4`; a version-5 database and a negative version are refused; a version-3 database upgrades `3 → 4` preserving existing rows with `offline = 0`; a version-1 database upgrades `1 → 2 → 3 → 4` and remains usable (orphan queries, room claim and a roster item round-trip); the same migration loop covers `v2 → v3 → v4`.
+36. Offline flag: `append` with `offline=true` stores the row pending and `offline=false` stores an ordinary row; an offline row is an ordinary row for `page`, `bounds`, `redact` and `trim`; a duplicate-uid append returns `stored=false`, the stored `ts`, and leaves the stored `offline` flag unchanged.
+37. Offline take order and limits: `offline_take` claims only `offline=1` rows of the named archive in ascending `seq` order (archives are independent); `max_items` stops the batch and leaves the rest pending (`complete=false`) for the next take; `max_bytes` stops before a row that does not fit; a leading pending row larger than `max_bytes` is still returned (first-returnable-row guarantee); successive takes drain the queue and then return an empty page with `complete=true`; repeating a take never duplicates rows; an archive with only online rows or no rows returns an empty `complete=true` page.
+38. Offline take skipping, clearing and arguments: claimed rows have `offline` cleared inside the caller's write transaction (a rollback leaves them pending); a pending row with `stanza` NULL/empty is cleared and skipped without counting or returning, and the next row is still returned; non-offline rows are never taken; a read transaction, `NULL` `tx`/`out`, `NULL`/empty `archive`, `max_items=0` or `max_bytes=0` raise `InvalidArgument`; `max_items > MAX_PAGE` clamps to `MAX_PAGE`; on error `out` is zeroed and the caller rolls back.
 
 Physically, `seq` must never appear in the API surface: grep the caller tree for it; if it's imported, the design has been broken.
