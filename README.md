@@ -1,11 +1,13 @@
 # xmpp-persistence
 
-A C11 persistence library for XMPP message archives, room state and room
-archives. It implements the specification in
+A C11 persistence library for XMPP message archives (including a pending
+offline-message flag), room state and room archives. It implements the
+specification in
 [`docs/xmpp-persistence-spec.md`](docs/xmpp-persistence-spec.md): ordered
-message archives with paginated MAM queries, redaction cascade, trim and purge,
-generational room state, orphan administration and graft, behind one public
-handle/transaction API with an SQLite adapter.
+message archives with paginated MAM queries, a pending offline-message flag and
+claim operation, redaction cascade, trim and purge, generational room state,
+orphan administration and graft, behind one public handle/transaction API with
+an SQLite adapter.
 
 **Status: implemented.** The public API, SQLite adapter and test suite are
 complete; `XMP_VERSION_STRING` is `0.1.0`.
@@ -22,6 +24,8 @@ complete; `XMP_VERSION_STRING` is `0.1.0`.
 - `tests/` — CTest suite
 - `docs/xmpp-persistence-spec.md` — specification (source of truth)
 - [`docs/superpowers/plans/2026-12-24-xmpp-persistence.md`](docs/superpowers/plans/2026-12-24-xmpp-persistence.md) — implementation plan
+- [`../Research/2026-12-27-madrigal-messaging-design.md`](../Research/2026-12-27-madrigal-messaging-design.md) — schema v4 offline pending flag and `xmp_offline_take` design (§1)
+- [`../Research/2026-12-27-madrigal-messaging-plan.md`](../Research/2026-12-27-madrigal-messaging-plan.md) — implementation plan for that slice (Tasks 1–2)
 
 ## Build
 
@@ -131,6 +135,7 @@ int main(void)
             msg.stanza.data = (const uint8_t *)stanza;
             msg.stanza.len = sizeof(stanza) - 1;
             msg.body = "hello";
+            msg.offline = false; /* true marks a pending offline message */
             /* room.archive is "<room bare JID>#<generation>". */
             st = xmp_append(tx, room.archive, uid, &msg, &appended, &err);
         }
@@ -188,6 +193,17 @@ also consumes it when it returns an error (it rolls back first), so never call
 process lock alive until it is committed or rolled back; the transaction remains
 usable after the handle is closed.
 
+`xmp_new_message.offline` marks a row as pending offline delivery for its
+archive. `xmp_offline_take(tx, archive, max_items, max_bytes, out, err)` claims
+pending rows of one archive in `seq` order inside a write transaction, clears
+their `offline` flag before returning, and reports `complete` true iff no
+pending row remains for the archive. `max_items` is clamped to `XMP_MAX_PAGE`
+(1000); stanza-less (redacted) pending rows are cleared and skipped without
+counting; the first returnable row is returned even when it alone exceeds
+`max_bytes`. Claimed rows remain ordinary archive rows for
+`xmp_page`/`xmp_bounds`/`xmp_redact`/`xmp_trim`; claim-then-emit is at-most-once,
+so callers commit a claimed batch before emitting it.
+
 `xmp_room_list` and `xmp_orphan_list` are the callable spellings for the
 operations whose names collide with their result typedefs; the header maps them
 to `xmp_room_list_op` / `xmp_orphan_list_op` through function-like macros.
@@ -210,11 +226,15 @@ Opening a path with `xmp_sqlite_open`:
   of the persistence handle. A second process (or a second open of the same
   file in the same process) fails to open with `XMP_UNAVAILABLE`; a dangling
   symlink path is refused with `XMP_UNAVAILABLE`.
-- **Schema version:** `PRAGMA user_version` is `2`; a database with
-  `user_version` newer than `2` or negative is refused with `XMP_UNAVAILABLE`.
+- **Schema version:** `PRAGMA user_version` is `4`; a database with
+  `user_version` newer than `4` or negative is refused with `XMP_UNAVAILABLE`.
   Fresh databases run all embedded migrations in order, each in its own
-  transaction; a version-1 database is upgraded by the generation-ledger
-  migration.
+  transaction (`0001_init` → `0002_generation_ledger` → `0003_roster` →
+  `0004_offline`). Existing databases upgrade through the chain (`1 → 2 → 3 →
+  4`, `2 → 3 → 4`, `3 → 4`); schema v4 adds
+  `messages.offline INTEGER NOT NULL DEFAULT 0` and the partial index
+  `ix_messages_offline (archive, seq) WHERE offline = 1`, with existing rows
+  defaulting to `offline = 0`.
 - **Integrity check:** debug builds (`NDEBUG` not defined) run
   `PRAGMA integrity_check` at open and refuse a database that does not report
   `ok`.
@@ -252,7 +272,16 @@ Opening a path with `xmp_sqlite_open`:
   in filters; `stanza.data == NULL` on a page item means the row is redacted.
 - **Page size:** `xmp_page` requires a non-zero `limit` and clamps it to
   `XMP_MAX_PAGE` (1000). `xmp_append` requires a non-empty stanza blob
-  (`stanza.len > 0`).
+  (`stanza.len > 0`). `xmp_offline_take` requires a write transaction, a
+  non-empty archive and `max_items >= 1`, `max_bytes >= 1`, clamps `max_items`
+  to `XMP_MAX_PAGE` (1000), and returns the `xmp_archive_page` shape; a
+  duplicate-uid append returns `stored = false` and leaves the existing row's
+  `offline` flag untouched.
+- **Offline pending rows:** `xmp_new_message.offline = true` stores a row that
+  `xmp_offline_take` can claim for its archive. Offline rows are ordinary rows
+  for every other operation (`xmp_page`, `xmp_bounds`, `xmp_redact`, `xmp_trim`,
+  `xmp_purge_archive`); redaction clears `stanza`/`body` but not `offline`, so a
+  later take clears and skips the row.
 - **Filter ids:** `xmp_page` accepts at most `XMP_MAX_PAGE` (1000) `filter_ids`
   entries; larger queries return `XMP_INVALID_ARGUMENT`.
 - **Room configuration:** `xmp_room_set_config` and `xmp_room_configure` accept
