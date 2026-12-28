@@ -155,6 +155,7 @@ xmp_new_message xmp_test_msg(const char *with_jid, int64_t ts,
     m.stanza.len = stanza ? strlen(stanza) : 0;
     m.body = body;
     m.mirror_of = NULL;
+    m.offline = false;
     return m;
 }
 

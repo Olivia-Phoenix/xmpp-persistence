@@ -27,7 +27,7 @@
 #include <unistd.h>
 #endif
 
-#define XMP_SQLITE_SCHEMA_VERSION 3
+#define XMP_SQLITE_SCHEMA_VERSION 4
 
 xmp_sqlite_txn *xmp_sqlite_tx(xmp_txn *tx)
 {
@@ -742,6 +742,14 @@ static xmp_status sqlite_apply_migrations(xmp_sqlite_impl *impl,
     if (version == 2) {
         xmp_status status =
             sqlite_apply_migration(impl, "0003_roster", 3, err);
+        if (status != XMP_OK) {
+            return status;
+        }
+        version = 3;
+    }
+    if (version == 3) {
+        xmp_status status =
+            sqlite_apply_migration(impl, "0004_offline", 4, err);
         if (status != XMP_OK) {
             return status;
         }

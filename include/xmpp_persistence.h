@@ -75,6 +75,8 @@ typedef struct {
     xmp_bytes stanza;
     const char *body;
     const xmp_mirror_ref *mirror_of;
+    /* true stores the row as a pending offline message for `archive`. */
+    bool offline;
 } xmp_new_message;
 
 typedef struct {

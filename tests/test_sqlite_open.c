@@ -110,6 +110,28 @@ static int raw_count_objects(sqlite3 *db, const char *type)
     return count;
 }
 
+static int raw_has_column(sqlite3 *db, const char *table, const char *column)
+{
+    sqlite3_stmt *stmt = NULL;
+    const char *sql =
+        "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2;";
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return 0;
+    }
+    sqlite3_bind_text(stmt, 1, table, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, column, -1, SQLITE_STATIC);
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        return 0;
+    }
+    int count = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return count > 0;
+}
+
 static int raw_has_named_object(sqlite3 *db, const char *type,
                                 const char *name)
 {
@@ -185,7 +207,10 @@ static int raw_open_and_check_schema(const char *path)
         return 1;
     }
 
-    if (raw_pragma_int(db, "PRAGMA user_version;", &value) != 0 || value != 3) {
+    if (raw_pragma_int(db, "PRAGMA user_version;", &value) != 0 || value != 4) {
+        failed = 1;
+    }
+    if (!failed && !raw_has_column(db, "messages", "offline")) {
         failed = 1;
     }
     if (!failed &&
@@ -259,7 +284,7 @@ static int test_open_refuses_newer_schema(void)
     xmp_persistence *p = (xmp_persistence *)1;
     xmp_error e;
     XMP_CHECK(xmp_test_db_path(&db, "open-newer") == 0);
-    XMP_CHECK(raw_make_db_with_user_version(db.path, 4) == 0);
+    XMP_CHECK(raw_make_db_with_user_version(db.path, 5) == 0);
     XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_UNAVAILABLE);
     XMP_CHECK(p == NULL);
     xmp_test_db_cleanup(&db);
@@ -777,7 +802,7 @@ static int test_upgrade_v1_generation_ledger(void)
     XMP_CHECK(sqlite3_open_v2(db.path, &raw, SQLITE_OPEN_READONLY, NULL) ==
               SQLITE_OK);
     XMP_CHECK(raw_pragma_int(raw, "PRAGMA user_version;", &version) == 0 &&
-              version == 3);
+              version == 4);
     sqlite3_stmt *stmt = NULL;
     XMP_CHECK(sqlite3_prepare_v2(
                   raw,
@@ -786,6 +811,87 @@ static int test_upgrade_v1_generation_ledger(void)
     XMP_CHECK(sqlite3_step(stmt) == SQLITE_ROW &&
               sqlite3_column_int(stmt, 0) == 4);
     sqlite3_finalize(stmt);
+    sqlite3_close(raw);
+
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
+static int raw_read_offline(sqlite3 *db, const char *uid, int *value)
+{
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(
+        db, "SELECT offline FROM messages WHERE uid = ?1;", -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return 1;
+    }
+    sqlite3_bind_text(stmt, 1, uid, -1, SQLITE_STATIC);
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        return 1;
+    }
+    *value = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return 0;
+}
+
+static int test_upgrade_v3_offline_flag(void)
+{
+    static const char pre_uid[] =
+        "00000000-0000-4000-8000-000000000901";
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    char uid_a[XMP_UID_BUF];
+    char uid_b[XMP_UID_BUF];
+
+    xmp_test_uid(uid_a, 931);
+    xmp_test_uid(uid_b, 932);
+    XMP_CHECK(xmp_test_db_path(&db, "upgrade-v3-offline") == 0);
+    sqlite3 *raw = NULL;
+    XMP_CHECK(sqlite3_open_v2(db.path, &raw,
+                              SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+                              NULL) == SQLITE_OK);
+    XMP_CHECK(raw_exec_migration_file(raw, "0001_init.sql") == 0);
+    XMP_CHECK(raw_exec_migration_file(raw, "0002_generation_ledger.sql") == 0);
+    XMP_CHECK(raw_exec_migration_file(raw, "0003_roster.sql") == 0);
+    XMP_CHECK(raw_exec(raw,
+                       "PRAGMA user_version=3;"
+                       "INSERT INTO messages (uid, archive, ts, with_jid, kind, "
+                       "body, stanza) VALUES ("
+                       "'00000000-0000-4000-8000-000000000901',"
+                       "'legacy@x',100,'sender@x','chat','old',X'01');") == 0);
+    sqlite3_close(raw);
+
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    xmp_new_message ma =
+        xmp_test_msg("bob@x", 200, "<message>a</message>", "a");
+    ma.offline = true;
+    xmp_new_message mb =
+        xmp_test_msg("bob@x", 300, "<message>b</message>", "b");
+    mb.offline = false;
+    xmp_append_result r;
+    XMP_CHECK(xmp_append(tx, "alice@x", uid_a, &ma, &r, &e) == XMP_OK);
+    XMP_CHECK(r.stored);
+    XMP_CHECK(xmp_append(tx, "alice@x", uid_b, &mb, &r, &e) == XMP_OK);
+    XMP_CHECK(r.stored);
+    xmp_test_commit(tx);
+    xmp_close(p);
+    p = NULL;
+
+    int version = 0;
+    int offline = -1;
+    XMP_CHECK(sqlite3_open_v2(db.path, &raw, SQLITE_OPEN_READONLY, NULL) ==
+              SQLITE_OK);
+    XMP_CHECK(raw_pragma_int(raw, "PRAGMA user_version;", &version) == 0 &&
+              version == 4);
+    XMP_CHECK(raw_read_offline(raw, pre_uid, &offline) == 0 && offline == 0);
+    XMP_CHECK(raw_read_offline(raw, uid_a, &offline) == 0 && offline == 1);
+    XMP_CHECK(raw_read_offline(raw, uid_b, &offline) == 0 && offline == 0);
+    XMP_CHECK(raw_has_named_object(raw, "index", "ix_messages_offline"));
     sqlite3_close(raw);
 
     xmp_test_db_cleanup(&db);
@@ -877,6 +983,7 @@ int main(void)
     failures += test_open_creates_schema_v1() != 0;
     failures += test_open_refuses_newer_schema() != 0;
     failures += test_upgrade_v1_generation_ledger() != 0;
+    failures += test_upgrade_v3_offline_flag() != 0;
     failures += test_open_refuses_negative_schema_version() != 0;
     failures += test_open_rejects_second_handle() != 0;
     failures += test_transaction_lifecycle() != 0;

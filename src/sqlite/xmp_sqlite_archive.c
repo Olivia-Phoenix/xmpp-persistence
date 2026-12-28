@@ -10,13 +10,13 @@
     "SELECT COALESCE(MAX(ts), 0) FROM messages WHERE archive = ?1"
 #define SQL_INSERT_MESSAGE                                                     \
     "INSERT INTO messages (uid, archive, ts, with_jid, kind, body, stanza, "   \
-    "origin_archive, origin_uid) "                                             \
-    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) "                             \
+    "origin_archive, origin_uid, offline) "                                    \
+    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) "                        \
     "ON CONFLICT(uid) DO NOTHING"
 #define SQL_INSERT_MESSAGE_TEXT                                                \
     "INSERT INTO messages (seq, uid, archive, ts, with_jid, kind, body, "      \
-    "stanza, origin_archive, origin_uid) "                                     \
-    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) "                        \
+    "stanza, origin_archive, origin_uid, offline) "                            \
+    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) "                   \
     "ON CONFLICT(uid) DO NOTHING"
 #define SQL_UID_LOOKUP "SELECT archive, ts FROM messages WHERE uid = ?1"
 #define SQL_SELECT_SEQ                                                         \
@@ -288,6 +288,10 @@ xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
                 status = xmp_sqlite_bind_null(stmt, base + 9, err);
             }
         }
+    }
+    if (status == XMP_OK) {
+        status = xmp_sqlite_bind_int64(stmt, base + 10,
+                                       entry->offline ? 1 : 0, err);
     }
     if (status != XMP_OK) {
         return status;
