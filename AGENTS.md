@@ -1,0 +1,67 @@
+# AGENTS.md — xmpp-persistence
+
+C11 persistence library for XMPP message archives, room state, orphan
+administration and the RFC 6121 roster/pending-subscription store, implementing
+`docs/xmpp-persistence-spec.md`; implementation plan is
+`docs/superpowers/plans/2026-12-24-xmpp-persistence.md`. SQLite 3.55.0 and the
+connection/statement helpers come from sibling `xmpp-sqlite` (`XMPP_SQLITE_DIR`,
+default `../xmpp-sqlite`), linked PRIVATE; no vendored copy here and no system SQLite
+dependency. `xp_mutex` comes from sibling `xmpp-platform` (`XMPP_PLATFORM_DIR`,
+default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
+
+- **Presets:** `linux-debug`, `linux-release`, `linux-asan`, `linux-tsan` and
+  `win-debug`, all with `XMP_WARNINGS_AS_ERRORS=ON`. From the repo: `cmake --preset <p>`,
+  `cmake --build --preset <p>`, `ctest --preset <p> --output-on-failure`
+  (7 tests); or run `../xmpp-build/scripts/run-tests.sh` / `run-tests.ps1`.
+  Keep `cmake_minimum_required(VERSION 3.16)`; helper paths use `$<TARGET_FILE:...>`
+  compile definitions so single- and multi-config generators both work.
+- **Tests:** `xmp_scaffold`, `xmp_sqlite_open`, `xmp_migrations_header_ascii`,
+  `xmp_contract_sqlite`, `xmp_alt_contract`, `xmp_sqlite_helpers`, `xmp_internal`. Contract tests
+  (`tests/contract_*.c`) must stay backend-agnostic: no `sqlite3.h`, no `seq`, and run
+  unchanged against both the integer-key and text-order SQLite variants. Contract
+  tests (`tests/contract_*.c`) include only public headers; the archive test validates
+  the canonical UID shape locally. `tests/contract_roster.c` (`xmp_contract_roster`)
+  implements the roster cases and is called by both `xmp_contract_sqlite` and
+  `xmp_alt_contract`; the test count stays 7.
+- **Roster store (schema v3):** public types `xmp_roster_subscription`
+  (`XMP_ROSTER_NONE`/`TO`/`FROM`/`BOTH`), `xmp_roster_item` (`jid`, nullable
+  `name`, sorted unique `groups`, `subscription`, `ask_subscribe`), `xmp_roster_items`
+  (sorted by `jid`), and free helpers `xmp_roster_item_free` /
+  `xmp_roster_items_free`. Eight operations: `xmp_roster_get`, `xmp_roster_list`,
+  `xmp_roster_set`, `xmp_roster_remove`, `xmp_roster_set_state`,
+  `xmp_roster_pending_add`, `xmp_roster_pending_remove`, `xmp_roster_pending_list`.
+  Owner/contact strings are opaque to the store (callers pass canonical bare
+  JIDs); outputs are zeroed on entry and error. Reads work in read or write
+  transactions; `set`/`remove`/`set_state`/`pending_add`/`pending_remove` require
+  a write transaction (`XMP_INVALID_ARGUMENT` on read tx). `set` preserves stored
+  `subscription`/`ask_subscribe` on existing items, replaces the group set
+  (non-empty inputs, deduped and sorted), and stores `NULL`/`""` name as SQL
+  NULL; `remove` cascades groups, is idempotent, and leaves pending inbound
+  requests alone; `set_state` on an absent item returns `XMP_NOT_FOUND` with
+  `kind = XMP_NF_ITEM` and `id = contact` (invalid enum → `XMP_INVALID_ARGUMENT`);
+  pending inbound requests are a separate list/table. Schema `0003_roster.sql`
+  adds `roster_items` PK `(owner, contact)`, `roster_groups` PK `(owner, contact,
+  grp)` with FK to `roster_items` `ON DELETE CASCADE`, and `roster_pending_in` PK
+  `(owner, contact)`. `XMP_SQLITE_SCHEMA_VERSION` is 3: fresh DB applies
+  0001→0002→0003, v1 upgrades `1→2→3`, v2 applies 0003, negative/newer (4)
+  versions are refused. New `src/sqlite/xmp_sqlite_roster.c` holds cached
+  prepared statements (`prepare_roster`/`finalize_roster`), backend ops,
+  `xmp_api.c` wrappers and `xmp_values.c` frees; `tests/test_sqlite_open.c`
+  expects `user_version` 3 and the three roster tables.
+- **Platform shim:** local `src/xmp_platform.c`/`.h` were removed; `xp_mutex` is
+  used in `src/sqlite/xmp_sqlite_internal.h`/`xmp_sqlite.c`. `test_sqlite_open`,
+  `test_alt_contract`, and `test_internal` link `xmpp_platform` explicitly (they
+  include `sqlite/xmp_sqlite_internal.h`).
+- **Boundaries:** callers include only `include/xmpp_persistence.h` /
+  `xmpp_persistence_sqlite.h`; `sqlite3.h` comes from
+  `xmpp-sqlite/third_party/sqlite/` and is used only under `src/sqlite/` and
+  SQLite-specific tests. `seq` is internal ordering only. `room_get_config` is an
+  intentional API extension beyond spec §4.3.
+- **Header quirk:** `xmp_room_list` and `xmp_orphan_list` types collide with the
+  operation names, so the exported functions are `xmp_room_list_op` /
+  `xmp_orphan_list_op` with compatibility macros for call spelling; function pointers
+  or bindings must use the `_op` names.
+- **Runtime invariants:** one process per DB via exclusive `<path>.lock`; one
+  serialized writer plus per-read-transaction connections; WAL is verified at open;
+  `synchronous=FULL` (deliberate for D7), `foreign_keys=ON`, `busy_timeout=5000`,
+  `user_version=3`. Commit before emit/ack; never hold a write txn across network I/O.
