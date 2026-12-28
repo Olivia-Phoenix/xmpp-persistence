@@ -462,7 +462,7 @@ CREATE TABLE room_roles (
 
 `PRAGMA user_version` holds the schema version. Migration N runs inside one write transaction, then sets `user_version`. On open: if `user_version` is negative or greater than the code's highest known version, refuse to start (a corrupt header or a downgrade would corrupt assumptions). Every migration file is append-only; never edit a shipped one.
 
-The schema in this document is unreleased: `0001_init.sql` is still being written and absorbs D13, D19 and D23 directly. No migration is specified for the pre-D19/D23 draft shapes. If a development database of that shape exists, it has no production meaning — recreate it. (A future migration that had to introduce generations retroactively could not tell an orphaned room archive from a user archive by string alone, which is one more reason to ship the generation column from the first release.)
+The base schema in this document was unreleased when drafted: `0001_init.sql` absorbs D13, D19 and D23 directly, and migrations 0002–0004 are the only later schema changes. No migration is specified for the pre-D19/D23 draft shapes. If a development database of that shape exists, it has no production meaning — recreate it. (A future migration that had to introduce generations retroactively could not tell an orphaned room archive from a user archive by string alone, which is one more reason to ship the generation column from the first release.)
 
 Schema version 2 (`0002_generation_ledger.sql`) replaces the single high-water row per JID in `room_generations` with one row per issued generation `(jid, generation)`, backfilling `1..high-water` for existing rooms.
 
@@ -470,7 +470,7 @@ Schema version 3 (`0003_roster.sql`) adds the roster store tables (Section 5.4).
 
 ### 5.4 Roster store (schema v3)
 
-The roster store is the durable half of RFC 6121 roster/subscription state. Live presence (available/unavailable state, priorities, probes) is not stored here and stays in RAM; presence and subscription flows wait for a later slice. Like the rest of the port it is reached only through `xmp_txn`. Owner and contact strings are opaque to the store: callers pass canonical bare JIDs, and the store performs no JID canonicalization or syntax checks.
+The roster store is the durable half of RFC 6121 roster/subscription state. Live presence (available/unavailable state, priorities, probes) is not stored here and stays in server RAM (in madrigal). Like the rest of the port it is reached only through `xmp_txn`. Owner and contact strings are opaque to the store: callers pass canonical bare JIDs, and the store performs no JID canonicalization or syntax checks.
 
 #### Value types
 
@@ -575,7 +575,7 @@ SELECT 1 FROM messages WHERE archive = :A AND offline = 1 LIMIT 1;  -- complete?
 Semantics (pinned by `tests/contract_archive.c` in both SQLite variants):
 
 - **Transaction:** requires a write transaction and a backend that implements `offline_take`; a read transaction, `NULL` `tx`/`out`, `NULL` or empty `archive`, `max_items == 0` or `max_bytes == 0` → `XMP_INVALID_ARGUMENT`. `max_items` is clamped to `MAX_PAGE` (1000). On any error `out` is zeroed and the transaction is left for the caller to roll back.
-- **Order and limits:** rows are claimed in ascending `seq` order across independent archives. The scan stops at `max_items` claimed rows or before a row whose stored stanza bytes would push the total over `max_bytes`; the first returnable row is always claimed even when it alone exceeds `max_bytes`.
+- **Order and limits:** each take scans the named archive and claims its pending rows in ascending `seq` order; independent archives are claimed independently. The scan stops at `max_items` claimed rows or before a row whose stored stanza bytes would push the total over `max_bytes`; the first returnable row is always claimed even when it alone exceeds `max_bytes`.
 - **Stanza-less rows:** a pending row with `stanza IS NULL` (or zero-length) is redacted; it is cleared (`offline = 0`) and skipped, not counted or returned. The first-returnable-row guarantee means a take never returns an empty page with `complete = false`: if returnable pending rows remain, at least the first is returned.
 - **Clearing and at-most-once:** `offline` is cleared only after the SELECT statement is reset (never while it is stepping, which is SQLite-documented undefined behavior and interacts badly with the partial index), inside the same write transaction. The UPDATEs happen before the `complete` probe. A claimed row is never returned by a later take, including after reopen/restart; a batch that is committed and then lost in flight is at-most-once (the rows stay archived as ordinary rows, no longer pending).
 - **Result:** `xmp_archive_page` shape (`items`, `count`, `complete`, `has_items`, `first_uid`, `last_uid`), with copies of `uid`, `ts`, `with_jid`, `body`, `stanza`. `complete` is true iff no row with `offline = 1` remains for `archive` after the call; an empty queue, an archive containing only non-offline rows, or an unknown archive returns an empty page with `complete = true` and `has_items = false` (first/last uid empty).

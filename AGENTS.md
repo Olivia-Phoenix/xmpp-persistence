@@ -74,7 +74,10 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   upgrades `1→2→3→4`, v2 `2→3→4`, v3 applies 0004, negative/newer (5)
   versions are refused; existing rows upgrade with `offline = 0`.
   `tests/test_sqlite_open.c` expects `user_version` 4, the `messages.offline`
-  column, `ix_messages_offline`, and a v3→v4 upgrade preserving rows.
+  column, `ix_messages_offline`, a v3→v4 upgrade preserving rows, and the
+  v2→v4 upgrade test (`test_upgrade_v2_offline_flag`: row survives with
+  `offline = 0`, newly appended offline row = 1, roster tables/column/index
+  present).
 - **Platform shim:** local `src/xmp_platform.c`/`.h` were removed; `xp_mutex` is
   used in `src/sqlite/xmp_sqlite_internal.h`/`xmp_sqlite.c`. `test_sqlite_open`,
   `test_alt_contract`, and `test_internal` link `xmpp_platform` explicitly (they
