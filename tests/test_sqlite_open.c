@@ -228,6 +228,10 @@ static int raw_open_and_check_schema(const char *path)
         !raw_has_named_object(db, "trigger", "trg_messages_ts_monotonic")) {
         failed = 1;
     }
+    if (!failed &&
+        !raw_has_named_object(db, "index", "ix_messages_offline")) {
+        failed = 1;
+    }
     sqlite3_close(db);
     return failed;
 }

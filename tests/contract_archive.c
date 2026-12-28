@@ -2319,6 +2319,21 @@ static int test_offline_take_max_items_stops(const xmp_test_backend *b)
     XMP_CHECK(pg.count == 0 && pg.complete && !pg.has_items);
     xmp_archive_page_free(&pg);
     xmp_test_commit(tx);
+
+    /* max_items above the page maximum clamps instead of failing. */
+    char uc[XMP_UID_BUF];
+    tx = xmp_test_write(p);
+    XMP_CHECK(append_flagged(tx, "clamp@x", uc, 2201, "bob@x", 500, true,
+                             "<m>c</m>", "c") == 0);
+    xmp_test_commit(tx);
+    tx = xmp_test_write(p);
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_offline_take(tx, "clamp@x", (size_t)-1, 1024, &pg, &e) ==
+              XMP_OK);
+    XMP_CHECK(pg.count == 1 && pg.complete && pg.has_items);
+    XMP_CHECK(strcmp(pg.items[0].uid, uc) == 0);
+    xmp_archive_page_free(&pg);
+    xmp_test_commit(tx);
     XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
     return 0;
 }
