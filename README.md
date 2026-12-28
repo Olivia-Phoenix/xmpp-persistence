@@ -214,9 +214,12 @@ Function pointers, symbol bindings and `dlsym` must use the
 
 Opening a path with `xmp_sqlite_open`:
 
-- **Durability:** `journal_mode=WAL` and `synchronous=FULL`. A message is
-  treated as accepted when its write commits (D7), so a committed transaction
-  must survive power loss; WAL's default `NORMAL` could lose the last commit.
+- **Durability:** `journal_mode=WAL` and `synchronous=FULL` by default. A
+  message is treated as accepted when its write commits (D7), so a committed
+  transaction must survive power loss; WAL's default `NORMAL` could lose the
+  last commit. `xmp_sqlite_open_with_sync()` lets a caller explicitly select
+  `XMP_SQLITE_SYNC_NORMAL` for the whole handle when that tradeoff is
+  acceptable.
 - **Foreign keys:** `foreign_keys=ON` on every write and read connection.
 - **Busy handling:** `busy_timeout=5000` on every connection. A `SQLITE_BUSY`
   that escapes the timeout maps to `XMP_UNAVAILABLE`; there is no retry loop

@@ -93,5 +93,8 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   or bindings must use the `_op` names.
 - **Runtime invariants:** one process per DB via exclusive `<path>.lock`; one
   serialized writer plus per-read-transaction connections; WAL is verified at open;
-  `synchronous=FULL` (deliberate for D7), `foreign_keys=ON`, `busy_timeout=5000`,
-  `user_version=4`. Commit before emit/ack; never hold a write txn across network I/O.
+  `xmp_sqlite_open()` uses `synchronous=FULL` (deliberate for D7) and
+  `xmp_sqlite_open_with_sync()` also accepts `XMP_SQLITE_SYNC_NORMAL` (can
+  lose recent commits on power loss/OS crash), `foreign_keys=ON`,
+  `busy_timeout=5000`, `user_version=4`. Commit before emit/ack; never hold a
+  write txn across network I/O.

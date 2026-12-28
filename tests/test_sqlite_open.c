@@ -282,6 +282,40 @@ static int test_open_creates_schema_v1(void)
     return 0;
 }
 
+static int test_open_sync_modes(void)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    int value = -1;
+
+    XMP_CHECK(xmp_test_db_path(&db, "open-sync") == 0);
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK && p != NULL);
+    xmp_sqlite_impl *impl = (xmp_sqlite_impl *)p->impl;
+    XMP_CHECK(raw_pragma_int(impl->write_db, "PRAGMA synchronous;", &value) ==
+              0);
+    XMP_CHECK(value == 2);
+    xmp_close(p);
+    p = NULL;
+
+    XMP_CHECK(xmp_sqlite_open_with_sync(db.path, XMP_SQLITE_SYNC_NORMAL, &p,
+                                        &e) == XMP_OK &&
+              p != NULL);
+    impl = (xmp_sqlite_impl *)p->impl;
+    value = -1;
+    XMP_CHECK(raw_pragma_int(impl->write_db, "PRAGMA synchronous;", &value) ==
+              0);
+    XMP_CHECK(value == 1);
+    xmp_close(p);
+    p = (xmp_persistence *)1;
+    XMP_CHECK(xmp_sqlite_open_with_sync(db.path, (xmp_sqlite_sync_mode)2, &p,
+                                        &e) == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(p == NULL);
+    XMP_CHECK(e.code == XMP_INVALID_ARGUMENT);
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
 static int test_open_refuses_newer_schema(void)
 {
     xmp_test_db db;
@@ -1056,6 +1090,7 @@ int main(void)
 {
     int failures = 0;
     failures += test_open_creates_schema_v1() != 0;
+    failures += test_open_sync_modes() != 0;
     failures += test_open_refuses_newer_schema() != 0;
     failures += test_upgrade_v1_generation_ledger() != 0;
     failures += test_upgrade_v2_offline_flag() != 0;

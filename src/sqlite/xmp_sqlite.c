@@ -990,13 +990,15 @@ static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
 
 xmp_status xmp_sqlite_open_variant(const char *path,
                                    xmp_sqlite_order_kind order_kind,
+                                   xmp_sqlite_sync_mode sync,
                                    xmp_persistence **out, xmp_error *err)
 {
     if (out) {
         *out = NULL;
     }
     if (!out || (order_kind != XMP_SQLITE_ORDER_INT &&
-                 order_kind != XMP_SQLITE_ORDER_TEXT)) {
+                 order_kind != XMP_SQLITE_ORDER_TEXT) ||
+        (sync != XMP_SQLITE_SYNC_FULL && sync != XMP_SQLITE_SYNC_NORMAL)) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
@@ -1035,7 +1037,9 @@ xmp_status xmp_sqlite_open_variant(const char *path,
     lock_path = NULL;
 
     xs_error xerr;
-    if (xs_open(path, &impl->shared, &xerr) != XS_OK) {
+    xs_sync_mode xs_sync =
+        sync == XMP_SQLITE_SYNC_NORMAL ? XS_SYNC_NORMAL : XS_SYNC_FULL;
+    if (xs_open_with_sync(path, xs_sync, &impl->shared, &xerr) != XS_OK) {
         status = xmp_sqlite_map_xs(err, &xerr);
         goto fail;
     }
@@ -1108,5 +1112,14 @@ fail:
 xmp_status xmp_sqlite_open(const char *path, xmp_persistence **out,
                            xmp_error *err)
 {
-    return xmp_sqlite_open_variant(path, XMP_SQLITE_ORDER_INT, out, err);
+    return xmp_sqlite_open_variant(path, XMP_SQLITE_ORDER_INT,
+                                   XMP_SQLITE_SYNC_FULL, out, err);
+}
+
+xmp_status xmp_sqlite_open_with_sync(const char *path,
+                                     xmp_sqlite_sync_mode sync,
+                                     xmp_persistence **out, xmp_error *err)
+{
+    return xmp_sqlite_open_variant(path, XMP_SQLITE_ORDER_INT, sync, out,
+                                   err);
 }

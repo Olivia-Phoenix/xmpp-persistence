@@ -8,7 +8,8 @@
 static xmp_status alt_open(const char *path, xmp_persistence **out,
                            xmp_error *err)
 {
-    return xmp_sqlite_open_variant(path, XMP_SQLITE_ORDER_TEXT, out, err);
+    return xmp_sqlite_open_variant(path, XMP_SQLITE_ORDER_TEXT,
+                                   XMP_SQLITE_SYNC_FULL, out, err);
 }
 
 static int alt_text_order_schema_check(void)

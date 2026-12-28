@@ -3,6 +3,7 @@
 
 #include "xmp_internal.h"
 #include "xmpp_platform.h"
+#include "xmpp_persistence_sqlite.h"
 
 #include "xmpp_sqlite.h"
 
@@ -105,6 +106,7 @@ typedef struct {
 
 xmp_status xmp_sqlite_open_variant(const char *path,
                                    xmp_sqlite_order_kind order_kind,
+                                   xmp_sqlite_sync_mode sync,
                                    xmp_persistence **out, xmp_error *err);
 
 xmp_sqlite_txn *xmp_sqlite_tx(xmp_txn *tx);
