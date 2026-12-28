@@ -1178,6 +1178,9 @@ xmp_status xmp_sqlite_offline_take(xmp_txn *tx, const char *archive,
     }
     size_t bytes = 0;
     size_t cap = 0;
+    char (*skip_uids)[XMP_UID_BUF] = NULL;
+    size_t skip_count = 0;
+    size_t skip_cap = 0;
     for (;;) {
         int rc = sqlite3_step(stmt);
         if (rc == SQLITE_DONE) {
@@ -1209,11 +1212,15 @@ xmp_status xmp_sqlite_offline_take(xmp_txn *tx, const char *archive,
             }
         }
         if (!blob || stanza_len == 0) {
-            status = offline_clear_row(impl->stmt_offline_clear, uid, err);
-            if (status != XMP_OK) {
+            if (!xmp_grow_array((void **)&skip_uids, &skip_cap,
+                                skip_count + 1, sizeof(*skip_uids), 8)) {
                 xmp_stmt_reset(stmt);
+                xmp_err_no_memory(err);
+                status = XMP_NO_MEMORY;
                 goto fail;
             }
+            memcpy(skip_uids[skip_count], uid, XMP_UID_BUF);
+            skip_count++;
             continue;
         }
         if (out->count > 0 &&
@@ -1253,17 +1260,31 @@ xmp_status xmp_sqlite_offline_take(xmp_txn *tx, const char *archive,
             xmp_stmt_reset(stmt);
             goto fail;
         }
-        status = offline_clear_row(impl->stmt_offline_clear, uid, err);
-        if (status != XMP_OK) {
-            xmp_stmt_reset(stmt);
-            goto fail;
-        }
         bytes += stanza_len;
         if (out->count == lim) {
             break;
         }
     }
     xmp_stmt_reset(stmt);
+
+    /* Clear offline only after the scan statement is reset: modifying the
+     * table mid-SELECT is documented-undefined behavior in SQLite. */
+    for (size_t i = 0; i < out->count; i++) {
+        status = offline_clear_row(impl->stmt_offline_clear, out->items[i].uid,
+                                   err);
+        if (status != XMP_OK) {
+            goto fail;
+        }
+    }
+    for (size_t i = 0; i < skip_count; i++) {
+        status =
+            offline_clear_row(impl->stmt_offline_clear, skip_uids[i], err);
+        if (status != XMP_OK) {
+            goto fail;
+        }
+    }
+    free(skip_uids);
+    skip_uids = NULL;
 
     bool complete = false;
     sqlite3_stmt *more = impl->stmt_offline_more;
@@ -1293,6 +1314,7 @@ xmp_status xmp_sqlite_offline_take(xmp_txn *tx, const char *archive,
     return XMP_OK;
 
 fail:
+    free(skip_uids);
     xmp_archive_page_free(out);
     memset(out, 0, sizeof(*out));
     return status;
