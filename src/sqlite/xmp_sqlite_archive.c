@@ -42,6 +42,12 @@
 #define SQL_TRIM_PREFIX                                                        \
     "DELETE FROM messages WHERE archive = ?1 AND seq < ?2"
 #define SQL_DELETE_ARCHIVE "DELETE FROM messages WHERE archive = ?1"
+#define SQL_OFFLINE_NEXT                                                       \
+    "SELECT uid, ts, with_jid, body, stanza FROM messages "                    \
+    "WHERE archive = ?1 AND offline = 1 ORDER BY seq ASC"
+#define SQL_OFFLINE_CLEAR "UPDATE messages SET offline = 0 WHERE uid = ?1"
+#define SQL_OFFLINE_MORE                                                       \
+    "SELECT 1 FROM messages WHERE archive = ?1 AND offline = 1 LIMIT 1"
 
 xmp_status xmp_sqlite_prepare_archive(xmp_sqlite_impl *impl, xmp_error *err)
 {
@@ -115,6 +121,21 @@ xmp_status xmp_sqlite_prepare_archive(xmp_sqlite_impl *impl, xmp_error *err)
     if (status != XMP_OK) {
         goto fail;
     }
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_OFFLINE_NEXT,
+                         &impl->stmt_offline_next, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_OFFLINE_CLEAR,
+                         &impl->stmt_offline_clear, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_OFFLINE_MORE,
+                         &impl->stmt_offline_more, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
     return XMP_OK;
 fail:
     xmp_sqlite_finalize_archive(impl);
@@ -152,6 +173,12 @@ void xmp_sqlite_finalize_archive(xmp_sqlite_impl *impl)
     impl->stmt_trim_prefix = NULL;
     sqlite3_finalize(impl->stmt_delete_archive);
     impl->stmt_delete_archive = NULL;
+    sqlite3_finalize(impl->stmt_offline_next);
+    impl->stmt_offline_next = NULL;
+    sqlite3_finalize(impl->stmt_offline_clear);
+    impl->stmt_offline_clear = NULL;
+    sqlite3_finalize(impl->stmt_offline_more);
+    impl->stmt_offline_more = NULL;
 }
 
 xmp_status xmp_sqlite_new_uid(xmp_persistence *p, char out[XMP_UID_BUF],
@@ -1100,5 +1127,173 @@ cleanup:
     if (status != XMP_OK) {
         xmp_archive_page_free(out);
     }
+    return status;
+}
+
+static xmp_status offline_clear_row(sqlite3_stmt *stmt, const char *uid,
+                                    xmp_error *err)
+{
+    xmp_stmt_reset(stmt);
+    xmp_status status = xmp_sqlite_bind_text(stmt, 1, uid, err);
+    if (status != XMP_OK) {
+        return status;
+    }
+    int rc = sqlite3_step(stmt);
+    if (rc != SQLITE_DONE) {
+        xmp_stmt_reset(stmt);
+        return xmp_sqlite_map_rc(err, rc);
+    }
+    xmp_stmt_reset(stmt);
+    return XMP_OK;
+}
+
+xmp_status xmp_sqlite_offline_take(xmp_txn *tx, const char *archive,
+                                   size_t max_items, size_t max_bytes,
+                                   xmp_archive_page *out, xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    xmp_sqlite_txn *state = NULL;
+    xmp_status status = xmp_sqlite_require_write(tx, &state, err);
+    if (status != XMP_OK) {
+        return status;
+    }
+    if (!out || !archive || archive[0] == '\0' || max_items == 0 ||
+        max_bytes == 0) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    xmp_sqlite_impl *impl = state->impl;
+    if (!impl || state->db != impl->write_db || !impl->stmt_offline_next ||
+        !impl->stmt_offline_clear || !impl->stmt_offline_more) {
+        return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
+    }
+    size_t lim = max_items > XMP_MAX_PAGE ? XMP_MAX_PAGE : max_items;
+    sqlite3_stmt *stmt = impl->stmt_offline_next;
+    xmp_stmt_reset(stmt);
+    status = xmp_sqlite_bind_text(stmt, 1, archive, err);
+    if (status != XMP_OK) {
+        return status;
+    }
+    size_t bytes = 0;
+    size_t cap = 0;
+    for (;;) {
+        int rc = sqlite3_step(stmt);
+        if (rc == SQLITE_DONE) {
+            break;
+        }
+        if (rc != SQLITE_ROW) {
+            xmp_stmt_reset(stmt);
+            status = xmp_sqlite_map_rc(err, rc);
+            goto fail;
+        }
+        char uid[XMP_UID_BUF];
+        if (!read_uid_column(stmt, 0, uid)) {
+            xmp_stmt_reset(stmt);
+            status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
+            goto fail;
+        }
+        const void *blob = NULL;
+        size_t stanza_len = 0;
+        if (sqlite3_column_type(stmt, 4) != SQLITE_NULL) {
+            blob = sqlite3_column_blob(stmt, 4);
+            int blob_bytes = sqlite3_column_bytes(stmt, 4);
+            if (blob_bytes < 0 || (!blob && blob_bytes > 0)) {
+                xmp_stmt_reset(stmt);
+                status = xmp_sqlite_fail(err, XMP_UNAVAILABLE);
+                goto fail;
+            }
+            if (blob) {
+                stanza_len = (size_t)blob_bytes;
+            }
+        }
+        if (!blob || stanza_len == 0) {
+            status = offline_clear_row(impl->stmt_offline_clear, uid, err);
+            if (status != XMP_OK) {
+                xmp_stmt_reset(stmt);
+                goto fail;
+            }
+            continue;
+        }
+        if (out->count > 0 &&
+            (out->count == lim || bytes > max_bytes ||
+             stanza_len > max_bytes - bytes)) {
+            break;
+        }
+        if (!xmp_grow_array((void **)&out->items, &cap, out->count + 1,
+                            sizeof(*out->items), 8)) {
+            xmp_stmt_reset(stmt);
+            xmp_err_no_memory(err);
+            status = XMP_NO_MEMORY;
+            goto fail;
+        }
+        size_t idx = out->count;
+        xmp_archived_message *item = &out->items[idx];
+        memset(item, 0, sizeof(*item));
+        out->count = idx + 1;
+        memcpy(item->uid, uid, XMP_UID_BUF);
+        item->ts = sqlite3_column_int64(stmt, 1);
+        void *copy = xmp_memdup(blob, stanza_len);
+        if (!copy) {
+            xmp_stmt_reset(stmt);
+            xmp_err_no_memory(err);
+            status = XMP_NO_MEMORY;
+            goto fail;
+        }
+        item->stanza.data = copy;
+        item->stanza.len = stanza_len;
+        status = xmp_sqlite_dup_text_column(stmt, 2, true, &item->with_jid,
+                                            err);
+        if (status == XMP_OK) {
+            status =
+                xmp_sqlite_dup_text_column(stmt, 3, false, &item->body, err);
+        }
+        if (status != XMP_OK) {
+            xmp_stmt_reset(stmt);
+            goto fail;
+        }
+        status = offline_clear_row(impl->stmt_offline_clear, uid, err);
+        if (status != XMP_OK) {
+            xmp_stmt_reset(stmt);
+            goto fail;
+        }
+        bytes += stanza_len;
+        if (out->count == lim) {
+            break;
+        }
+    }
+    xmp_stmt_reset(stmt);
+
+    bool complete = false;
+    sqlite3_stmt *more = impl->stmt_offline_more;
+    xmp_stmt_reset(more);
+    status = xmp_sqlite_bind_text(more, 1, archive, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
+    int rc = sqlite3_step(more);
+    if (rc == SQLITE_ROW) {
+        complete = false;
+    } else if (rc == SQLITE_DONE) {
+        complete = true;
+    } else {
+        xmp_stmt_reset(more);
+        status = xmp_sqlite_map_rc(err, rc);
+        goto fail;
+    }
+    xmp_stmt_reset(more);
+
+    out->complete = complete;
+    out->has_items = out->count > 0;
+    if (out->count > 0) {
+        memcpy(out->first_uid, out->items[0].uid, XMP_UID_BUF);
+        memcpy(out->last_uid, out->items[out->count - 1].uid, XMP_UID_BUF);
+    }
+    return XMP_OK;
+
+fail:
+    xmp_archive_page_free(out);
+    memset(out, 0, sizeof(*out));
     return status;
 }

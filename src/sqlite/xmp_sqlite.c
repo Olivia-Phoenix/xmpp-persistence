@@ -953,6 +953,7 @@ static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
     .rollback = sqlite_rollback,
     .new_uid = xmp_sqlite_new_uid,
     .append = xmp_sqlite_append,
+    .offline_take = xmp_sqlite_offline_take,
     .page = xmp_sqlite_page,
     .bounds = xmp_sqlite_bounds,
     .exists = xmp_sqlite_exists,

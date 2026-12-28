@@ -264,6 +264,25 @@ xmp_status xmp_new_uid(xmp_persistence *p, char out[XMP_UID_BUF], xmp_error *err
 xmp_status xmp_append(xmp_txn *tx, const char *archive, const char *uid,
                       const xmp_new_message *entry, xmp_append_result *out,
                       xmp_error *err);
+/* In a write transaction, claims pending offline messages of archive in
+ * archive (seq) order: selects rows with offline = 1, at most max_items and
+ * at most max_bytes of stored stanza bytes, always including the first
+ * returnable pending row when one exists (so a single row larger than
+ * max_bytes is still returned), clears offline on the rows it claims, and
+ * returns them in out (same shape as xmp_page: uid, ts, with_jid, body,
+ * stanza copy). A pending row with no stanza (redacted) is cleared and
+ * skipped, not counted or returned; the first-returnable-row guarantee means
+ * a take never returns an empty page with complete = false. out->complete is
+ * true iff no pending row remains for archive after the call; out->has_items
+ * and first_uid/last_uid describe the returned items (empty, complete = true
+ * when the queue is empty).
+ * max_items must be >= 1 (clamped to the page maximum); max_bytes must be
+ * >= 1. Requires a write transaction (XMP_INVALID_ARGUMENT on a read tx or
+ * invalid arguments). On error out is zeroed and the transaction is left for
+ * the caller to roll back. */
+xmp_status xmp_offline_take(xmp_txn *tx, const char *archive,
+                            size_t max_items, size_t max_bytes,
+                            xmp_archive_page *out, xmp_error *err);
 xmp_status xmp_page(xmp_txn *tx, const char *archive, const xmp_archive_query *q,
                     xmp_archive_page *out, xmp_error *err);
 xmp_status xmp_bounds(xmp_txn *tx, const char *archive, xmp_archive_bounds *out,

@@ -21,6 +21,9 @@ struct xmp_backend_ops {
     xmp_status (*append)(xmp_txn *tx, const char *archive, const char *uid,
                          const xmp_new_message *entry, xmp_append_result *out,
                          xmp_error *err);
+    xmp_status (*offline_take)(xmp_txn *tx, const char *archive,
+                               size_t max_items, size_t max_bytes,
+                               xmp_archive_page *out, xmp_error *err);
     xmp_status (*page)(xmp_txn *tx, const char *archive,
                        const xmp_archive_query *q, xmp_archive_page *out,
                        xmp_error *err);

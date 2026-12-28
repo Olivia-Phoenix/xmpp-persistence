@@ -130,6 +130,29 @@ xmp_status xmp_append(xmp_txn *tx, const char *archive, const char *uid,
     return status;
 }
 
+xmp_status xmp_offline_take(xmp_txn *tx, const char *archive,
+                            size_t max_items, size_t max_bytes,
+                            xmp_archive_page *out, xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!tx || !out) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->offline_take) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->offline_take(tx, archive, max_items,
+                                              max_bytes, out, err);
+    if (status != XMP_OK) {
+        memset(out, 0, sizeof(*out));
+    }
+    return status;
+}
+
 xmp_status xmp_page(xmp_txn *tx, const char *archive,
                     const xmp_archive_query *q, xmp_archive_page *out,
                     xmp_error *err)

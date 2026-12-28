@@ -46,6 +46,9 @@ typedef struct {
     sqlite3_stmt *stmt_trim_boundary;
     sqlite3_stmt *stmt_trim_prefix;
     sqlite3_stmt *stmt_delete_archive;
+    sqlite3_stmt *stmt_offline_next;
+    sqlite3_stmt *stmt_offline_clear;
+    sqlite3_stmt *stmt_offline_more;
 
     sqlite3_stmt *stmt_room_insert;
     sqlite3_stmt *stmt_room_gen_select;
@@ -161,6 +164,9 @@ xmp_status xmp_sqlite_new_uid(xmp_persistence *p, char out[XMP_UID_BUF],
 xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
                              const xmp_new_message *entry,
                              xmp_append_result *out, xmp_error *err);
+xmp_status xmp_sqlite_offline_take(xmp_txn *tx, const char *archive,
+                                   size_t max_items, size_t max_bytes,
+                                   xmp_archive_page *out, xmp_error *err);
 xmp_status xmp_sqlite_page(xmp_txn *tx, const char *archive,
                            const xmp_archive_query *q, xmp_archive_page *out,
                            xmp_error *err);
