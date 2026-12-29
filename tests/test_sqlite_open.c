@@ -804,7 +804,11 @@ static int test_upgrade_v1_generation_ledger(void)
     xmp_archive_bounds bounds;
     bool created = false;
     bool has_bounds = true;
+    bool prefs_found = false;
     int64_t deleted = -1;
+    char *prefs_always[] = {"a@x"};
+    xmp_mam_prefs prefs_in;
+    xmp_mam_prefs prefs_out;
 
     XMP_CHECK(xmp_test_db_path(&db, "upgrade-v1-ledger") == 0);
     sqlite3 *raw = NULL;
@@ -853,6 +857,11 @@ static int test_upgrade_v1_generation_ledger(void)
               roster_item.name != NULL &&
               strcmp(roster_item.name, "Friend") == 0);
     xmp_roster_item_free(&roster_item);
+    memset(&prefs_in, 0, sizeof(prefs_in));
+    prefs_in.default_pref = XMP_MAM_DEFAULT_ROSTER;
+    prefs_in.always.items = prefs_always;
+    prefs_in.always.count = 1;
+    XMP_CHECK(xmp_mam_prefs_set(tx, "owner@x", &prefs_in, &e) == XMP_OK);
     xmp_test_commit(tx);
 
     xmp_txn *rtx = xmp_test_read(p);
@@ -865,6 +874,15 @@ static int test_upgrade_v1_generation_ledger(void)
               roster_item.name != NULL &&
               strcmp(roster_item.name, "Friend") == 0);
     xmp_roster_item_free(&roster_item);
+    memset(&prefs_out, 0xAB, sizeof(prefs_out));
+    XMP_CHECK(xmp_mam_prefs_get(rtx, "owner@x", &prefs_out, &prefs_found, &e) ==
+              XMP_OK);
+    XMP_CHECK(prefs_found &&
+              prefs_out.default_pref == XMP_MAM_DEFAULT_ROSTER);
+    XMP_CHECK(prefs_out.always.count == 1 && prefs_out.always.items != NULL &&
+              strcmp(prefs_out.always.items[0], "a@x") == 0);
+    XMP_CHECK(prefs_out.never.count == 0 && prefs_out.never.items == NULL);
+    xmp_mam_prefs_free(&prefs_out);
     xmp_test_commit(rtx);
     xmp_close(p);
 
@@ -906,6 +924,8 @@ static int raw_read_offline(sqlite3 *db, const char *uid, int *value)
     sqlite3_finalize(stmt);
     return 0;
 }
+
+static int raw_read_hidden(sqlite3 *db, const char *uid, int *value);
 
 static int test_upgrade_v3_offline_flag(void)
 {
@@ -954,6 +974,7 @@ static int test_upgrade_v3_offline_flag(void)
 
     int version = 0;
     int offline = -1;
+    int hidden = -1;
     XMP_CHECK(sqlite3_open_v2(db.path, &raw, SQLITE_OPEN_READONLY, NULL) ==
               SQLITE_OK);
     XMP_CHECK(raw_pragma_int(raw, "PRAGMA user_version;", &version) == 0 &&
@@ -961,14 +982,18 @@ static int test_upgrade_v3_offline_flag(void)
     XMP_CHECK(raw_read_offline(raw, pre_uid, &offline) == 0 && offline == 0);
     XMP_CHECK(raw_read_offline(raw, uid_a, &offline) == 0 && offline == 1);
     XMP_CHECK(raw_read_offline(raw, uid_b, &offline) == 0 && offline == 0);
+    XMP_CHECK(raw_read_hidden(raw, pre_uid, &hidden) == 0 && hidden == 0);
+    XMP_CHECK(raw_read_hidden(raw, uid_a, &hidden) == 0 && hidden == 0);
+    XMP_CHECK(raw_read_hidden(raw, uid_b, &hidden) == 0 && hidden == 0);
+    XMP_CHECK(raw_has_column(raw, "messages", "offline"));
+    XMP_CHECK(raw_has_column(raw, "messages", "hidden"));
+    XMP_CHECK(raw_column_default_is(raw, "messages", "hidden", "0"));
     XMP_CHECK(raw_has_named_object(raw, "index", "ix_messages_offline"));
     sqlite3_close(raw);
 
     xmp_test_db_cleanup(&db);
     return 0;
 }
-
-static int raw_read_hidden(sqlite3 *db, const char *uid, int *value);
 
 static int test_upgrade_v2_offline_flag(void)
 {

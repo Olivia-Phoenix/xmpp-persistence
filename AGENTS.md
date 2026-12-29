@@ -102,8 +102,9 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   rows upgrade with `offline = 0` and `hidden = 0`. `tests/test_sqlite_open.c`
   expects `user_version` 5, the `mam_prefs`/`mam_pref_jids` tables,
   `messages.hidden` default 0, a v4→v5 upgrade preserving rows/settings
-  (`test_upgrade_v4_to_v5`), and the earlier upgrade tests now expecting
-  version 5.
+  (`test_upgrade_v4_to_v5`), v2/v3/v4 upgrade rows with `hidden = 0`, a v1
+  upgrade with prefs set/get round-trip, and the earlier upgrade tests now
+  expecting version 5.
 - **Hidden offline rows (schema v5):** `xmp_new_message` gains a trailing
   `bool hidden` after `offline`. `hidden = true` with `offline = false` is
   `XMP_INVALID_ARGUMENT` (nothing stored); `xmp_append` stores `hidden = 1`
@@ -120,9 +121,9 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   deleted after delivery and non-hidden rows keep the offline clear.
   `complete` and `SQL_OFFLINE_MORE` still count remaining hidden and
   non-hidden pending rows. `xmp_exists`, `xmp_redact`, `xmp_trim`,
-  `xmp_purge_archive` and `xmp_archive_page_free` treat hidden rows as
-  ordinary rows (lookup/redact/trim/purge by uid/archive unchanged; not
-  wire-visible).
+  `xmp_purge_archive` and cursor/filter id resolution treat hidden rows as
+  ordinary rows (lookup/redact/trim/purge by uid/archive unchanged; hidden rows
+  are never wire-visible); `xmp_archive_page_free` simply frees returned pages.
 - **Platform shim:** local `src/xmp_platform.c`/`.h` were removed; `xp_mutex` is
   used in `src/sqlite/xmp_sqlite_internal.h`/`xmp_sqlite.c`. `test_sqlite_open`,
   `test_alt_contract`, and `test_internal` link `xmpp_platform` explicitly (they

@@ -314,7 +314,8 @@ Opening a path with `xmp_sqlite_open`:
   hidden rows has no bounds and returns an empty `complete` page. `xmp_offline_take`
   still delivers them in `seq` order and deletes them after the scan; `complete`
   counts remaining hidden pending rows. Hidden rows remain ordinary for
-  `xmp_exists`, `xmp_redact`, `xmp_trim` and `xmp_purge_archive`.
+  `xmp_exists`, `xmp_redact`, `xmp_trim`, `xmp_purge_archive` and
+  cursor/filter id resolution.
 - **MAM preferences:** `mam_prefs` is keyed by `owner` (`default_pref` one of
   `always`/`never`/`roster`) and `mam_pref_jids` is keyed by `(owner, list,
   jid)` with `list` one of `always`/`never` and a cascading foreign key to
