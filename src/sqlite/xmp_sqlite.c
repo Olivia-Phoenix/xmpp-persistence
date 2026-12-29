@@ -27,7 +27,7 @@
 #include <unistd.h>
 #endif
 
-#define XMP_SQLITE_SCHEMA_VERSION 4
+#define XMP_SQLITE_SCHEMA_VERSION 5
 
 xmp_sqlite_txn *xmp_sqlite_tx(xmp_txn *tx)
 {
@@ -753,6 +753,14 @@ static xmp_status sqlite_apply_migrations(xmp_sqlite_impl *impl,
         if (status != XMP_OK) {
             return status;
         }
+        version = 4;
+    }
+    if (version == 4) {
+        xmp_status status =
+            sqlite_apply_migration(impl, "0005_mam_prefs", 5, err);
+        if (status != XMP_OK) {
+            return status;
+        }
     }
     return XMP_OK;
 }
@@ -766,6 +774,7 @@ static void sqlite_impl_teardown(xmp_sqlite_impl *impl)
     xmp_sqlite_finalize_room(impl);
     xmp_sqlite_finalize_admin(impl);
     xmp_sqlite_finalize_roster(impl);
+    xmp_sqlite_finalize_prefs(impl);
     if (impl->shared) {
         xs_close(impl->shared);
         impl->shared = NULL;
@@ -986,6 +995,8 @@ static const struct xmp_backend_ops xmp_sqlite_backend_ops = {
     .roster_pending_add = xmp_sqlite_roster_pending_add,
     .roster_pending_remove = xmp_sqlite_roster_pending_remove,
     .roster_pending_list = xmp_sqlite_roster_pending_list,
+    .mam_prefs_get = xmp_sqlite_mam_prefs_get,
+    .mam_prefs_set = xmp_sqlite_mam_prefs_set,
 };
 
 xmp_status xmp_sqlite_open_variant(const char *path,
@@ -1080,6 +1091,10 @@ xmp_status xmp_sqlite_open_variant(const char *path,
     if (status != XMP_OK) {
         goto fail;
     }
+    status = xmp_sqlite_prepare_prefs(impl, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
 
     xp_mutex_init(&impl->mutex);
     xp_mutex_init(&impl->ref_mutex);
@@ -1097,6 +1112,7 @@ fail:
     xmp_sqlite_finalize_room(impl);
     xmp_sqlite_finalize_admin(impl);
     xmp_sqlite_finalize_roster(impl);
+    xmp_sqlite_finalize_prefs(impl);
     if (impl->shared) {
         xs_close(impl->shared);
         impl->shared = NULL;

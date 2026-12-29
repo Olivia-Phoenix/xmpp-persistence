@@ -96,6 +96,12 @@ typedef struct {
     sqlite3_stmt *stmt_roster_pending_insert;
     sqlite3_stmt *stmt_roster_pending_delete;
     sqlite3_stmt *stmt_roster_pending_list;
+
+    sqlite3_stmt *stmt_prefs_get;
+    sqlite3_stmt *stmt_prefs_upsert;
+    sqlite3_stmt *stmt_prefs_jids_delete;
+    sqlite3_stmt *stmt_prefs_jid_insert;
+    sqlite3_stmt *stmt_prefs_jids_list;
 } xmp_sqlite_impl;
 
 typedef struct {
@@ -270,5 +276,14 @@ xmp_status xmp_sqlite_roster_pending_remove(xmp_txn *tx, const char *owner,
 xmp_status xmp_sqlite_roster_pending_list(xmp_txn *tx, const char *owner,
                                           xmp_string_list *out,
                                           xmp_error *err);
+
+xmp_status xmp_sqlite_prepare_prefs(xmp_sqlite_impl *impl, xmp_error *err);
+void xmp_sqlite_finalize_prefs(xmp_sqlite_impl *impl);
+xmp_status xmp_sqlite_mam_prefs_get(xmp_txn *tx, const char *owner,
+                                    xmp_mam_prefs *out, bool *found,
+                                    xmp_error *err);
+xmp_status xmp_sqlite_mam_prefs_set(xmp_txn *tx, const char *owner,
+                                    const xmp_mam_prefs *prefs,
+                                    xmp_error *err);
 
 #endif

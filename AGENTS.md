@@ -24,7 +24,9 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   the canonical UID shape locally. `tests/contract_roster.c` (`xmp_contract_roster`)
   implements the roster cases and is called by both `xmp_contract_sqlite` and
   `xmp_alt_contract`; `tests/contract_archive.c` adds the offline-flag and
-  `xmp_offline_take` contract cases (both variants); the test count stays 7.
+  `xmp_offline_take` contract cases (both variants); `tests/contract_prefs.c`
+  (`xmp_contract_prefs`) covers the MAM preference store in both variants; the
+  test count stays 7.
 - **Roster store (schema v3):** public types `xmp_roster_subscription`
   (`XMP_ROSTER_NONE`/`TO`/`FROM`/`BOTH`), `xmp_roster_item` (`jid`, nullable
   `name`, sorted unique `groups`, `subscription`, `ask_subscribe`), `xmp_roster_items`
@@ -70,14 +72,36 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   rows for `xmp_page`/`xmp_bounds`/`xmp_redact`/`xmp_trim`. Schema
   `0004_offline.sql` adds `messages.offline INTEGER NOT NULL DEFAULT 0` and
   partial index `ix_messages_offline (archive, seq) WHERE offline = 1`.
-  `XMP_SQLITE_SCHEMA_VERSION` is 4: fresh DB applies 0001→0002→0003→0004, v1
-  upgrades `1→2→3→4`, v2 `2→3→4`, v3 applies 0004, negative/newer (5)
-  versions are refused; existing rows upgrade with `offline = 0`.
-  `tests/test_sqlite_open.c` expects `user_version` 4, the `messages.offline`
-  column, `ix_messages_offline`, a v3→v4 upgrade preserving rows, and the
-  v2→v4 upgrade test (`test_upgrade_v2_offline_flag`: row survives with
-  `offline = 0`, newly appended offline row = 1, roster tables/column/index
-  present).
+  Existing rows upgrade with `offline = 0`; `tests/test_sqlite_open.c` has a
+  v3→v4 upgrade preserving rows and the v2→v4 upgrade test
+  (`test_upgrade_v2_offline_flag`: row survives with `offline = 0`, newly
+  appended offline row = 1, roster tables/column/index present).
+- **MAM preferences (schema v5):** public types `xmp_mam_default`
+  (`XMP_MAM_DEFAULT_ALWAYS`/`NEVER`/`ROSTER`) and `xmp_mam_prefs` (`default_pref`,
+  `always`, `never` `xmp_string_list`s), free helper `xmp_mam_prefs_free`, and
+  two operations: `xmp_mam_prefs_get(tx, owner, out, found, err)` (read or write
+  tx; outputs zeroed on entry/error; absent row returns `XMP_OK`, `found =
+  false`, default `ALWAYS`, empty lists; present row returns `found = true`
+  with lists ordered by `jid ASC`) and `xmp_mam_prefs_set(tx, owner, prefs,
+  err)` (write tx only; NULL/invalid arguments, empty owner, invalid enum,
+  list with NULL/empty item or NULL items, read tx → `XMP_INVALID_ARGUMENT`;
+  atomically replaces the owner row and both lists inside a savepoint; old jids
+  for the owner are deleted; duplicate input jids collapse via `INSERT OR
+  IGNORE`; the same jid in both lists is accepted by the store). Owner/JID
+  strings are opaque. Schema `0005_mam_prefs.sql` adds `mam_prefs(owner PRIMARY
+  KEY, default_pref CHECK IN ('always','never','roster'))`, `mam_pref_jids(owner,
+  list CHECK IN ('always','never'), jid, PRIMARY KEY(owner, list, jid), FK owner
+  → mam_prefs(owner) ON DELETE CASCADE)`, and `messages.hidden INTEGER NOT NULL
+  DEFAULT 0`. New `src/sqlite/xmp_sqlite_prefs.c` holds cached prepared
+  statements (`prepare_prefs`/`finalize_prefs`), `xmp_api.c` wrappers and
+  `xmp_values.c` free. `XMP_SQLITE_SCHEMA_VERSION` is 5: fresh DB applies
+  0001→0002→0003→0004→0005, v1 upgrades `1→2→3→4→5`, v2 `2→3→4→5`, v3
+  `3→4→5`, v4 applies 0005; negative/newer (6) versions are refused; existing
+  rows upgrade with `offline = 0` and `hidden = 0`. `tests/test_sqlite_open.c`
+  expects `user_version` 5, the `mam_prefs`/`mam_pref_jids` tables,
+  `messages.hidden` default 0, a v4→v5 upgrade preserving rows/settings
+  (`test_upgrade_v4_to_v5`), and the earlier upgrade tests now expecting
+  version 5.
 - **Platform shim:** local `src/xmp_platform.c`/`.h` were removed; `xp_mutex` is
   used in `src/sqlite/xmp_sqlite_internal.h`/`xmp_sqlite.c`. `test_sqlite_open`,
   `test_alt_contract`, and `test_internal` link `xmpp_platform` explicitly (they
@@ -96,5 +120,5 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   `xmp_sqlite_open()` uses `synchronous=FULL` (deliberate for D7) and
   `xmp_sqlite_open_with_sync()` also accepts `XMP_SQLITE_SYNC_NORMAL` (can
   lose recent commits on power loss/OS crash), `foreign_keys=ON`,
-  `busy_timeout=5000`, `user_version=4`. Commit before emit/ack; never hold a
+  `busy_timeout=5000`, `user_version=5`. Commit before emit/ack; never hold a
   write txn across network I/O.

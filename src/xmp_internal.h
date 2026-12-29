@@ -115,6 +115,12 @@ struct xmp_backend_ops {
                                         xmp_error *err);
     xmp_status (*roster_pending_list)(xmp_txn *tx, const char *owner,
                                       xmp_string_list *out, xmp_error *err);
+
+    xmp_status (*mam_prefs_get)(xmp_txn *tx, const char *owner,
+                                xmp_mam_prefs *out, bool *found,
+                                xmp_error *err);
+    xmp_status (*mam_prefs_set)(xmp_txn *tx, const char *owner,
+                                const xmp_mam_prefs *prefs, xmp_error *err);
 };
 
 struct xmp_persistence {

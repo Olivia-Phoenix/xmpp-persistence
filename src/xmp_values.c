@@ -126,6 +126,16 @@ void xmp_graft_result_free(xmp_graft_result *result)
     memset(result, 0, sizeof(*result));
 }
 
+void xmp_mam_prefs_free(xmp_mam_prefs *prefs)
+{
+    if (!prefs) {
+        return;
+    }
+    xmp_string_list_free(&prefs->always);
+    xmp_string_list_free(&prefs->never);
+    memset(prefs, 0, sizeof(*prefs));
+}
+
 void xmp_roster_item_free(xmp_roster_item *item)
 {
     if (!item) {

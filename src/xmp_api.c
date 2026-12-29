@@ -859,3 +859,44 @@ xmp_status xmp_roster_pending_list(xmp_txn *tx, const char *owner,
     }
     return status;
 }
+
+xmp_status xmp_mam_prefs_get(xmp_txn *tx, const char *owner,
+                             xmp_mam_prefs *out, bool *found,
+                             xmp_error *err)
+{
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (found) {
+        *found = false;
+    }
+    if (!tx || !out || !found || !roster_nonempty(owner)) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->mam_prefs_get) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    xmp_status status = tx->ops->mam_prefs_get(tx, owner, out, found, err);
+    if (status != XMP_OK) {
+        xmp_mam_prefs_free(out);
+        *found = false;
+    }
+    return status;
+}
+
+xmp_status xmp_mam_prefs_set(xmp_txn *tx, const char *owner,
+                             const xmp_mam_prefs *prefs, xmp_error *err)
+{
+    if (!tx || !prefs || !roster_nonempty(owner) ||
+        (unsigned)prefs->default_pref > (unsigned)XMP_MAM_DEFAULT_ROSTER) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (!tx->ops || !tx->ops->mam_prefs_set) {
+        xmp_err_set(err, XMP_UNAVAILABLE);
+        return XMP_UNAVAILABLE;
+    }
+    return tx->ops->mam_prefs_set(tx, owner, prefs, err);
+}

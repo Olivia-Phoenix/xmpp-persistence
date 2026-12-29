@@ -132,6 +132,30 @@ static int raw_has_column(sqlite3 *db, const char *table, const char *column)
     return count > 0;
 }
 
+static int raw_column_default_is(sqlite3 *db, const char *table,
+                                 const char *column, const char *expected)
+{
+    sqlite3_stmt *stmt = NULL;
+    const char *sql =
+        "SELECT dflt_value FROM pragma_table_info(?1) WHERE name = ?2;";
+    int rc = sqlite3_prepare_v2(db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return 0;
+    }
+    sqlite3_bind_text(stmt, 1, table, -1, SQLITE_STATIC);
+    sqlite3_bind_text(stmt, 2, column, -1, SQLITE_STATIC);
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        return 0;
+    }
+    const unsigned char *text = sqlite3_column_text(stmt, 0);
+    int ok = text != NULL && strcmp((const char *)text, expected) == 0;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+
 static int raw_has_named_object(sqlite3 *db, const char *type,
                                 const char *name)
 {
@@ -158,9 +182,10 @@ static int raw_has_named_object(sqlite3 *db, const char *type,
 static int raw_check_tables(sqlite3 *db)
 {
     static const char *const expected[] = {
-        "messages",         "room_affiliations", "room_config",
-        "room_generations", "room_roles",       "rooms",
-        "roster_groups",    "roster_items",     "roster_pending_in",
+        "mam_pref_jids",    "mam_prefs",         "messages",
+        "room_affiliations", "room_config",      "room_generations",
+        "room_roles",       "rooms",             "roster_groups",
+        "roster_items",     "roster_pending_in",
     };
     sqlite3_stmt *stmt = NULL;
     const char *sql =
@@ -207,10 +232,17 @@ static int raw_open_and_check_schema(const char *path)
         return 1;
     }
 
-    if (raw_pragma_int(db, "PRAGMA user_version;", &value) != 0 || value != 4) {
+    if (raw_pragma_int(db, "PRAGMA user_version;", &value) != 0 || value != 5) {
         failed = 1;
     }
     if (!failed && !raw_has_column(db, "messages", "offline")) {
+        failed = 1;
+    }
+    if (!failed && !raw_has_column(db, "messages", "hidden")) {
+        failed = 1;
+    }
+    if (!failed &&
+        !raw_column_default_is(db, "messages", "hidden", "0")) {
         failed = 1;
     }
     if (!failed &&
@@ -322,7 +354,7 @@ static int test_open_refuses_newer_schema(void)
     xmp_persistence *p = (xmp_persistence *)1;
     xmp_error e;
     XMP_CHECK(xmp_test_db_path(&db, "open-newer") == 0);
-    XMP_CHECK(raw_make_db_with_user_version(db.path, 5) == 0);
+    XMP_CHECK(raw_make_db_with_user_version(db.path, 6) == 0);
     XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_UNAVAILABLE);
     XMP_CHECK(p == NULL);
     xmp_test_db_cleanup(&db);
@@ -840,7 +872,7 @@ static int test_upgrade_v1_generation_ledger(void)
     XMP_CHECK(sqlite3_open_v2(db.path, &raw, SQLITE_OPEN_READONLY, NULL) ==
               SQLITE_OK);
     XMP_CHECK(raw_pragma_int(raw, "PRAGMA user_version;", &version) == 0 &&
-              version == 4);
+              version == 5);
     sqlite3_stmt *stmt = NULL;
     XMP_CHECK(sqlite3_prepare_v2(
                   raw,
@@ -925,7 +957,7 @@ static int test_upgrade_v3_offline_flag(void)
     XMP_CHECK(sqlite3_open_v2(db.path, &raw, SQLITE_OPEN_READONLY, NULL) ==
               SQLITE_OK);
     XMP_CHECK(raw_pragma_int(raw, "PRAGMA user_version;", &version) == 0 &&
-              version == 4);
+              version == 5);
     XMP_CHECK(raw_read_offline(raw, pre_uid, &offline) == 0 && offline == 0);
     XMP_CHECK(raw_read_offline(raw, uid_a, &offline) == 0 && offline == 1);
     XMP_CHECK(raw_read_offline(raw, uid_b, &offline) == 0 && offline == 0);
@@ -993,7 +1025,7 @@ static int test_upgrade_v2_offline_flag(void)
     XMP_CHECK(sqlite3_open_v2(db.path, &raw, SQLITE_OPEN_READONLY, NULL) ==
               SQLITE_OK);
     XMP_CHECK(raw_pragma_int(raw, "PRAGMA user_version;", &version) == 0 &&
-              version == 4);
+              version == 5);
     XMP_CHECK(raw_read_offline(raw, pre_uid, &offline) == 0 && offline == 0);
     XMP_CHECK(raw_read_offline(raw, uid_a, &offline) == 0 && offline == 1);
     XMP_CHECK(raw_has_column(raw, "messages", "offline"));
@@ -1001,6 +1033,143 @@ static int test_upgrade_v2_offline_flag(void)
     XMP_CHECK(raw_has_named_object(raw, "table", "roster_items"));
     XMP_CHECK(raw_has_named_object(raw, "table", "roster_groups"));
     XMP_CHECK(raw_has_named_object(raw, "table", "roster_pending_in"));
+    sqlite3_close(raw);
+
+    xmp_test_db_cleanup(&db);
+    return 0;
+}
+
+static int raw_read_hidden(sqlite3 *db, const char *uid, int *value)
+{
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(
+        db, "SELECT hidden FROM messages WHERE uid = ?1;", -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return 1;
+    }
+    sqlite3_bind_text(stmt, 1, uid, -1, SQLITE_STATIC);
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        return 1;
+    }
+    *value = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return 0;
+}
+
+static int test_upgrade_v4_to_v5(void)
+{
+    static const char pre_uid[] =
+        "00000000-0000-4000-8000-000000000903";
+    static const char *const expected_always[] = {"a@x", "z@x"};
+    static const char *const expected_never[] = {"n@x"};
+    char *always_items[] = {"z@x", "a@x"};
+    char *never_items[] = {"n@x"};
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_mam_prefs in;
+    xmp_mam_prefs out;
+    xmp_archive_query q;
+    xmp_archive_page pg;
+    xmp_room_fields fields;
+    bool found = false;
+
+    XMP_CHECK(xmp_test_db_path(&db, "upgrade-v4-prefs") == 0);
+    sqlite3 *raw = NULL;
+    XMP_CHECK(sqlite3_open_v2(db.path, &raw,
+                              SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+                              NULL) == SQLITE_OK);
+    XMP_CHECK(raw_exec_migration_file(raw, "0001_init.sql") == 0);
+    XMP_CHECK(raw_exec_migration_file(raw, "0002_generation_ledger.sql") == 0);
+    XMP_CHECK(raw_exec_migration_file(raw, "0003_roster.sql") == 0);
+    XMP_CHECK(raw_exec_migration_file(raw, "0004_offline.sql") == 0);
+    XMP_CHECK(raw_exec(raw,
+                       "PRAGMA user_version=4;"
+                       "INSERT INTO messages (uid, archive, ts, with_jid, kind, "
+                       "body, stanza, offline) VALUES ("
+                       "'00000000-0000-4000-8000-000000000903',"
+                       "'legacy@x',100,'sender@x','chat','old',X'01',1);"
+                       "INSERT INTO room_generations (jid, generation) "
+                       "VALUES ('r@muc', 1);"
+                       "INSERT INTO rooms (jid, generation, state, created_ts) "
+                       "VALUES ('r@muc', 1, 'active', 50);"
+                       "INSERT INTO room_config (room, var, value) "
+                       "VALUES ('r@muc', 'muc#roomconfig_roomname', 'Lobby');") ==
+              0);
+    sqlite3_close(raw);
+
+    XMP_CHECK(xmp_sqlite_open(db.path, &p, &e) == XMP_OK);
+
+    xmp_txn *tx = xmp_test_read(p);
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_page(tx, "legacy@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 1 && pg.complete && pg.has_items);
+    XMP_CHECK(strcmp(pg.items[0].uid, pre_uid) == 0);
+    XMP_CHECK(pg.items[0].ts == 100);
+    xmp_archive_page_free(&pg);
+
+    memset(&fields, 0, sizeof(fields));
+    XMP_CHECK(xmp_room_get_config(tx, "r@muc", &fields, &e) == XMP_OK);
+    XMP_CHECK(fields.count == 1 && fields.items != NULL);
+    XMP_CHECK(fields.items[0].var != NULL &&
+              strcmp(fields.items[0].var, "muc#roomconfig_roomname") == 0);
+    XMP_CHECK(fields.items[0].value != NULL &&
+              strcmp(fields.items[0].value, "Lobby") == 0);
+    xmp_room_fields_free(&fields);
+
+    memset(&out, 0xAB, sizeof(out));
+    found = true;
+    XMP_CHECK(xmp_mam_prefs_get(tx, "alice@x", &out, &found, &e) == XMP_OK);
+    XMP_CHECK(!found);
+    XMP_CHECK(out.default_pref == XMP_MAM_DEFAULT_ALWAYS);
+    XMP_CHECK(out.always.count == 0 && out.always.items == NULL);
+    XMP_CHECK(out.never.count == 0 && out.never.items == NULL);
+    xmp_mam_prefs_free(&out);
+    xmp_test_commit(tx);
+
+    memset(&in, 0, sizeof(in));
+    in.default_pref = XMP_MAM_DEFAULT_ROSTER;
+    in.always.items = always_items;
+    in.always.count = 2;
+    in.never.items = never_items;
+    in.never.count = 1;
+    tx = xmp_test_write(p);
+    XMP_CHECK(xmp_mam_prefs_set(tx, "alice@x", &in, &e) == XMP_OK);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    memset(&out, 0xAB, sizeof(out));
+    found = false;
+    XMP_CHECK(xmp_mam_prefs_get(tx, "alice@x", &out, &found, &e) == XMP_OK);
+    XMP_CHECK(found);
+    XMP_CHECK(out.default_pref == XMP_MAM_DEFAULT_ROSTER);
+    XMP_CHECK(out.always.count == 2 && out.always.items != NULL);
+    XMP_CHECK(strcmp(out.always.items[0], expected_always[0]) == 0);
+    XMP_CHECK(strcmp(out.always.items[1], expected_always[1]) == 0);
+    XMP_CHECK(out.never.count == 1 && out.never.items != NULL);
+    XMP_CHECK(strcmp(out.never.items[0], expected_never[0]) == 0);
+    xmp_mam_prefs_free(&out);
+    xmp_test_commit(tx);
+    xmp_close(p);
+    p = NULL;
+
+    int version = 0;
+    int hidden = -1;
+    int offline = -1;
+    XMP_CHECK(sqlite3_open_v2(db.path, &raw, SQLITE_OPEN_READONLY, NULL) ==
+              SQLITE_OK);
+    XMP_CHECK(raw_pragma_int(raw, "PRAGMA user_version;", &version) == 0 &&
+              version == 5);
+    XMP_CHECK(raw_read_hidden(raw, pre_uid, &hidden) == 0 && hidden == 0);
+    XMP_CHECK(raw_read_offline(raw, pre_uid, &offline) == 0 && offline == 1);
+    XMP_CHECK(raw_has_named_object(raw, "table", "mam_prefs"));
+    XMP_CHECK(raw_has_named_object(raw, "table", "mam_pref_jids"));
+    XMP_CHECK(raw_has_column(raw, "messages", "hidden"));
     sqlite3_close(raw);
 
     xmp_test_db_cleanup(&db);
@@ -1041,6 +1210,7 @@ static int test_free_helpers_zero_safe(void)
     xmp_graft_result graft;
     xmp_roster_item roster_item;
     xmp_roster_items roster_items;
+    xmp_mam_prefs mam_prefs;
     xmp_error e;
 
     memset(&page, 0, sizeof(page));
@@ -1054,6 +1224,7 @@ static int test_free_helpers_zero_safe(void)
     memset(&graft, 0, sizeof(graft));
     memset(&roster_item, 0, sizeof(roster_item));
     memset(&roster_items, 0, sizeof(roster_items));
+    memset(&mam_prefs, 0, sizeof(mam_prefs));
 
     xmp_archive_page_free(&page);
     xmp_archive_page_free(NULL);
@@ -1077,6 +1248,8 @@ static int test_free_helpers_zero_safe(void)
     xmp_roster_item_free(NULL);
     xmp_roster_items_free(&roster_items);
     xmp_roster_items_free(NULL);
+    xmp_mam_prefs_free(&mam_prefs);
+    xmp_mam_prefs_free(NULL);
 
     memset(&e, 0xAB, sizeof(e));
     xmp_error_clear(&e);
@@ -1095,6 +1268,7 @@ int main(void)
     failures += test_upgrade_v1_generation_ledger() != 0;
     failures += test_upgrade_v2_offline_flag() != 0;
     failures += test_upgrade_v3_offline_flag() != 0;
+    failures += test_upgrade_v4_to_v5() != 0;
     failures += test_open_refuses_negative_schema_version() != 0;
     failures += test_open_rejects_second_handle() != 0;
     failures += test_transaction_lifecycle() != 0;

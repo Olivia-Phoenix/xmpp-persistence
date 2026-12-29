@@ -3,7 +3,7 @@
 **Status:** draft for implementation
 **Date:** 2026-12-24
 **Audience:** the agent implementing the persistence library and the session/MUC code that calls it
-**Specs relied on:** XEP-0313 (MAM), XEP-0359 (Unique and Stable Stanza IDs), XEP-0045 (MUC), XEP-0198 (Stream Management), XEP-0059 (Result Set Management), XEP-0203 (Delayed Delivery), RFC 6121 (Roster; the roster store of Section 5.4). Clauses were checked against the copies at `xmpp.org/extensions` on 2026-12-23. Footnote markers are keyed to Section 9.
+**Specs relied on:** XEP-0313 (MAM), XEP-0441 (MAM Preferences), XEP-0359 (Unique and Stable Stanza IDs), XEP-0045 (MUC), XEP-0198 (Stream Management), XEP-0059 (Result Set Management), XEP-0203 (Delayed Delivery), RFC 6121 (Roster; the roster store of Section 5.4). Clauses were checked against the copies at `xmpp.org/extensions` on 2026-12-23. Footnote markers are keyed to Section 9.
 
 ---
 
@@ -51,6 +51,7 @@ Statuses: **settled** — Olivia decided. **default** — proposed in the design
 | D23 | Room archives are generational. A room's archive id is `<room bare JID>#<decimal generation>`; `room_claim` allocates the next generation from a per-JID high-water mark that `room_destroy` and the sweep never reset. A recreated room starts an empty archive under a new id, so a cursor, `filter_ids` entry or timestamp from the old room resolves to `NotFound` in the new one. The generation is internal and never on the wire: stanza-id `by` stays the room's bare JID. Old generations persist until an administrator deletes or grafts them (D14, D24). | settled |
 | D24 | The administration operations of D14 are guarded and preserve identity. An *orphan* is an issued generation that is not the live room's, with at least one row; the set is derived from `room_generations`, never from parsing an archive id. `orphan_delete` removes one orphaned generation's `messages` rows only: it refuses the live room's archive (`WrongState`), never touches user archives or the ledger. `room_graft` re-keys an orphaned generation's rows into the live room's archive in place, preserving `uid`, stored `ts`, stanza bytes and `seq` order; it rewrites no timestamp, so a grafted archive is ordered by `seq` and may be `ts`-non-monotonic (Section 6.7). It re-points mirror `origin_archive` to the target so `redact` still cascades. Both take `(room, generation)`, not an `ArchiveId`. | default |
 | D25 | Pending offline messages are ordinary archive rows flagged by `messages.offline` (schema v4), not a separate spool table. `xmp_offline_take` claims rows with `offline = 1` of one archive in `seq` order inside the caller's write transaction (at most `max_items` and `max_bytes` of stored stanza bytes, first returnable row always returned even if oversize), then clears `offline` on the rows it claimed once the scan statement is reset. Delivery is at-most-once: a claimed row is never returned again, including after a restart; a row is never returned twice and a claimed batch lost in flight stays archived but is no longer pending. Pending rows with no stanza (redacted) are cleared and skipped without counting or returning, so a take never returns an empty page with `complete = false` while a returnable pending row exists; `complete` is true iff no pending row remains for the archive after the call. `offline` rows are otherwise ordinary rows for `page`, `bounds`, `redact` and `trim`. | default |
+| D26 | MAM preferences are durable per-owner rows in schema v5 (`mam_prefs` default preference plus `mam_pref_jids` `always`/`never` lists). `get` returns default `always` with `found = false` and empty lists when absent, and sorted lists when present. `set` is write-transaction only and atomically replaces the owner's preference and both lists, collapsing duplicates; owner and JID strings are opaque to the store, and the same JID appearing in both lists is accepted by the store (the server rejects it before calling). | default |
 
 ---
 
@@ -333,6 +334,7 @@ A replacement backend must provide, in its terms:
 14. Graft: in one transaction, re-key an orphaned generation's rows into the live archive keeping uid, stored `ts`, blob and per-archive order, rewriting no timestamp (so the merged archive may be sequence-ordered with `ts` not non-decreasing); re-point mirror back-references to the target archive so `redact` still cascades.
 15. Roster store: opaque owner/contact strings, items ordered by contact and groups sorted ascending and unique, `set` preserving stored `subscription`/`ask_subscribe`, pending inbound requests separate from items, `XMP_NF_ITEM` for a missing item on `set_state`, and the read/write transaction rules of Section 5.4.
 16. Offline pending flag: a per-row `offline` flag stored and returned per `NewMessage.offline` (default false), untouched by a duplicate-uid append; `offline_take` claims only flagged rows in archive order within the caller's write transaction, clearing the flag on claimed (and skipped stanza-less) rows so a row is returned at most once, honoring `max_items`/`max_bytes` with the first-returnable-row guarantee and reporting `complete` true iff no pending row remains (Sections 5.5, 6.8).
+17. MAM preferences: per-owner default preference and `always`/`never` JID lists, opaque owner/JID strings, absent-row defaults (`always`, empty lists, `found = false`), lists ordered by JID ascending, atomic replace semantics with duplicate input JIDs collapsed, and the read/write transaction rules of Section 5.6.
 
 The port does **not** promise: row ids, insert order integers, SQL, table names, `RETURNING`-style values, or that two backends produce the same `seq`. Tests must assert order relations, never `seq` values.
 
@@ -361,7 +363,7 @@ PRAGMA journal_mode = WAL;          -- one writer, repeated readers
 PRAGMA foreign_keys = ON;           -- must be set per connection; needed for CASCADE
 PRAGMA synchronous = FULL;          -- default: commit survives power loss (D7, see 8.1)
 PRAGMA busy_timeout = 5000;
-PRAGMA user_version = 4;            -- migration version
+PRAGMA user_version = 5;            -- migration version
 ```
 
 ### 5.1 Messages
@@ -379,6 +381,7 @@ CREATE TABLE messages (
   origin_archive TEXT,                   -- mirror rows: the room archive they copy …
   origin_uid     TEXT,                   -- … and the source row's uid; no FK (source may be trimmed)
   offline        INTEGER NOT NULL DEFAULT 0,  -- 1 = pending offline message (D25)
+  hidden         INTEGER NOT NULL DEFAULT 0,  -- schema v5; 0 for ordinary rows
   CHECK ((origin_archive IS NULL) = (origin_uid IS NULL))
 );
 
@@ -395,6 +398,7 @@ CREATE INDEX ix_messages_offline      ON messages (archive, seq) WHERE offline =
 - `uid` is a plain `TEXT`; the `UNIQUE` index gives the global uniqueness check (D16).
 - `kind` and `origin_*` are written by the adapter from `NewMessage`; the `DEFAULT 'chat'` exists only so a migration over an existing table has a value. `origin_uid` deliberately has no foreign key: the full uuid already identifies a row uniquely, and trimming the source must not block or cascade on the mirrors (D22).
 - `offline` is written by the adapter from `NewMessage.offline` (`1` pending offline message, `0` ordinary row; `DEFAULT 0` so pre-v4 rows upgrade as ordinary). The partial index `ix_messages_offline (archive, seq) WHERE offline = 1` serves `offline_take`'s ordered scan; `offline` is cleared to `0` when `offline_take` claims the row (Section 6.8, D25).
+- `hidden` is added by schema v5 (`0005_mam_prefs.sql`) with `DEFAULT 0`, so every pre-v5 row and every row appended without a hidden flag starts as `0`.
 - Optional hardening, safe because the writer is serialized — reject any attempt to break monotonicity:
   ```sql
   CREATE TRIGGER trg_messages_ts_monotonic
@@ -462,11 +466,11 @@ CREATE TABLE room_roles (
 
 `PRAGMA user_version` holds the schema version. Migration N runs inside one write transaction, then sets `user_version`. On open: if `user_version` is negative or greater than the code's highest known version, refuse to start (a corrupt header or a downgrade would corrupt assumptions). Every migration file is append-only; never edit a shipped one.
 
-The base schema in this document was unreleased when drafted: `0001_init.sql` absorbs D13, D19 and D23 directly, and migrations 0002–0004 are the only later schema changes. No migration is specified for the pre-D19/D23 draft shapes. If a development database of that shape exists, it has no production meaning — recreate it. (A future migration that had to introduce generations retroactively could not tell an orphaned room archive from a user archive by string alone, which is one more reason to ship the generation column from the first release.)
+The base schema in this document was unreleased when drafted: `0001_init.sql` absorbs D13, D19 and D23 directly, and migrations 0002–0005 are the only later schema changes. No migration is specified for the pre-D19/D23 draft shapes. If a development database of that shape exists, it has no production meaning — recreate it. (A future migration that had to introduce generations retroactively could not tell an orphaned room archive from a user archive by string alone, which is one more reason to ship the generation column from the first release.)
 
 Schema version 2 (`0002_generation_ledger.sql`) replaces the single high-water row per JID in `room_generations` with one row per issued generation `(jid, generation)`, backfilling `1..high-water` for existing rooms.
 
-Schema version 3 (`0003_roster.sql`) adds the roster store tables (Section 5.4). Schema version 4 (`0004_offline.sql`) adds the `messages.offline` pending-offline flag and `ix_messages_offline` partial index (Section 5.1, 5.5, D25). `PRAGMA user_version` is `4`; a negative or newer version (for example 5) is refused on open. On open a fresh database (version 0) applies `0001_init` (or `0001_init_text_order` for the text-order variant) → `0002_generation_ledger` → `0003_roster` → `0004_offline`, a version-1 database upgrades `1 → 2 → 3 → 4` by applying 0002 then 0003 then 0004, a version-2 database applies 0003 then 0004, and a version-3 database applies only 0004. Each migration runs in its own write transaction and sets `user_version` on success; the text-order variant uses the same `0003_roster` and `0004_offline` migrations.
+Schema version 3 (`0003_roster.sql`) adds the roster store tables (Section 5.4). Schema version 4 (`0004_offline.sql`) adds the `messages.offline` pending-offline flag and `ix_messages_offline` partial index (Section 5.1, 5.5, D25). Schema version 5 (`0005_mam_prefs.sql`) adds the MAM preference tables (Section 5.6) and `messages.hidden INTEGER NOT NULL DEFAULT 0` (Section 5.1). `PRAGMA user_version` is `5`; a negative or newer version (for example 6) is refused on open. On open a fresh database (version 0) applies `0001_init` (or `0001_init_text_order` for the text-order variant) → `0002_generation_ledger` → `0003_roster` → `0004_offline` → `0005_mam_prefs`, a version-1 database upgrades `1 → 2 → 3 → 4 → 5` by applying 0002 then 0003 then 0004 then 0005, a version-2 database applies `2 → 3 → 4 → 5`, a version-3 database applies `3 → 4 → 5`, and a version-4 database applies only 0005. Each migration runs in its own write transaction and sets `user_version` on success; the text-order variant uses the same `0003_roster`, `0004_offline` and `0005_mam_prefs` migrations.
 
 ### 5.4 Roster store (schema v3)
 
@@ -555,7 +559,7 @@ CREATE TABLE roster_pending_in (
 - `roster_groups` is keyed by `(owner, contact, grp)`, carries `ON DELETE CASCADE` to `roster_items(owner, contact)` (so `foreign_keys = ON` is required, as for rooms), and cannot hold duplicate groups.
 - `roster_pending_in` is keyed by `(owner, contact)` and is independent of `roster_items` (no foreign key): a pending inbound request does not require a roster item to exist, and removing an item does not remove pending requests.
 - Owner and contact values are stored verbatim as supplied by the caller (the store never canonicalizes them); the SQLite adapter implements the operations in `src/sqlite/xmp_sqlite_roster.c` with cached prepared statements, backend-table entries, `src/xmp_api.c` wrappers, and the free helpers in `src/xmp_values.c`.
-- Migration `0003_roster` runs when a database is at version 2 (Section 5.3), so fresh databases go `0001 → 0002 → 0003 → 0004` and version-1 databases upgrade `1 → 2 → 3 → 4`; the archive and room tables are unchanged by 0003. Contract tests in `tests/contract_roster.c` (`xmp_contract_roster`, called from both `xmp_contract_sqlite` and `xmp_alt_contract`) exercise the operations against both SQLite variants; the repository test count stays 7.
+- Migration `0003_roster` runs when a database is at version 2 (Section 5.3), so fresh databases go `0001 → 0002 → 0003 → 0004 → 0005` and version-1 databases upgrade `1 → 2 → 3 → 4 → 5`; the archive and room tables are unchanged by 0003. Contract tests in `tests/contract_roster.c` (`xmp_contract_roster`, called from both `xmp_contract_sqlite` and `xmp_alt_contract`) exercise the operations against both SQLite variants; the repository test count stays 7.
 
 ### 5.5 Offline pending flag (schema v4)
 
@@ -588,7 +592,65 @@ ALTER TABLE messages ADD COLUMN offline INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX ix_messages_offline ON messages (archive, seq) WHERE offline = 1;
 ```
 
-Fresh databases create all four schema versions; existing schema-v3 rows get `offline = 0`; schema-v1/v2 databases upgrade through the chain (Section 5.3); negative or newer versions (5+) are refused.
+Fresh databases create all five schema versions; existing schema-v3 rows get `offline = 0`; schema-v1/v2 databases upgrade through the chain (Section 5.3); negative or newer versions (6+) are refused.
+
+### 5.6 MAM preferences (schema v5)
+
+Per-owner XEP-0441 MAM preferences are durable in schema v5. The C API is in `include/xmpp_persistence.h`:
+
+```c
+typedef enum {
+    XMP_MAM_DEFAULT_ALWAYS = 0,
+    XMP_MAM_DEFAULT_NEVER,
+    XMP_MAM_DEFAULT_ROSTER
+} xmp_mam_default;
+
+typedef struct {
+    xmp_mam_default default_pref;
+    xmp_string_list always;
+    xmp_string_list never;
+} xmp_mam_prefs;
+
+void xmp_mam_prefs_free(xmp_mam_prefs *prefs);
+
+xmp_status xmp_mam_prefs_get(xmp_txn *tx, const char *owner,
+                             xmp_mam_prefs *out, bool *found,
+                             xmp_error *err);
+
+xmp_status xmp_mam_prefs_set(xmp_txn *tx, const char *owner,
+                             const xmp_mam_prefs *prefs, xmp_error *err);
+```
+
+Semantics (pinned by `tests/contract_prefs.c` in both SQLite variants):
+
+- **Arguments and outputs:** `owner` must be non-NULL and non-empty; `out`, `found` (for `get`) and `prefs` (for `set`) must be non-NULL. `get` zeroes `out` on entry and on error and sets `*found = false` on error. Every jid in either input list must be non-NULL and non-empty; a non-zero list count with `items == NULL` is `XMP_INVALID_ARGUMENT`, as is an invalid `default_pref` enum value. Owner and JID strings are opaque to the store (callers pass canonical values); the store performs no JID parsing or canonicalization.
+- **`xmp_mam_prefs_get`:** works in read and write transactions. When no stored row exists for `owner`, returns `XMP_OK` with `*found = false`, `out->default_pref == XMP_MAM_DEFAULT_ALWAYS` and both lists empty (`items = NULL, count = 0`). Otherwise returns `XMP_OK` with `*found = true`, the stored default preference and both lists ordered by `jid ASC` (binary collation, matching the deterministic response order).
+- **`xmp_mam_prefs_set`:** requires a write transaction; a read transaction, `NULL` tx/prefs/owner, empty owner, invalid enum or invalid list item returns `XMP_INVALID_ARGUMENT` and mutates nothing. Atomically replaces the owner's `mam_prefs` row and both JID lists inside the caller's write transaction (a savepoint rolls back on any store error, leaving old preferences intact); all previous JID rows for the owner are deleted first. Duplicate JIDs within the input lists are collapsed (`INSERT OR IGNORE`, primary key `(owner, list, jid)`); the same JID appearing in both `always` and `never` is accepted by the store (the server rejects that before calling it).
+- **Free helper:** `xmp_mam_prefs_free` releases both lists and zeroes the struct; it accepts `NULL` or an already-zeroed object.
+
+Schema `0005_mam_prefs.sql`:
+
+```sql
+CREATE TABLE mam_prefs (
+  owner        TEXT PRIMARY KEY,
+  default_pref TEXT NOT NULL CHECK (default_pref IN ('always','never','roster'))
+);
+
+CREATE TABLE mam_pref_jids (
+  owner TEXT NOT NULL,
+  list  TEXT NOT NULL CHECK (list IN ('always','never')),
+  jid   TEXT NOT NULL,
+  PRIMARY KEY (owner, list, jid),
+  FOREIGN KEY (owner) REFERENCES mam_prefs(owner) ON DELETE CASCADE
+);
+
+ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+```
+
+- `mam_prefs` holds one row per owner with its default preference (`always`, `never` or `roster`); an absent row reads as `ALWAYS` with empty lists.
+- `mam_pref_jids` holds the `always` and `never` lists keyed by `(owner, list, jid)`, with `list` checked to the two values and a cascading foreign key to `mam_prefs(owner)` (requiring `foreign_keys = ON`, as for rooms and roster groups). `set` deletes all JID rows for the owner and reinserts the replacement lists.
+- The same migration adds `messages.hidden INTEGER NOT NULL DEFAULT 0`; existing rows upgrade as `hidden = 0`.
+- The SQLite adapter implements the operations in `src/sqlite/xmp_sqlite_prefs.c` with cached prepared statements (`stmt_prefs_get`, `stmt_prefs_upsert`, `stmt_prefs_jids_delete`, `stmt_prefs_jid_insert`, `stmt_prefs_jids_list`; `xmp_sqlite_prepare_prefs` / `xmp_sqlite_finalize_prefs`), backend-table entries in `src/xmp_internal.h`, `src/xmp_api.c` wrappers and the free helper in `src/xmp_values.c`. Contract tests in `tests/contract_prefs.c` (`xmp_contract_prefs`, called from both `xmp_contract_sqlite` and `xmp_alt_contract`) cover defaults, round-trip/replace, invalid arguments/read-tx rejection and owner isolation; `tests/test_sqlite_open.c` checks the two tables and `messages.hidden`, plus a v4→v5 upgrade preserving rows and room settings. Migration `0005_mam_prefs` runs when a database is at version 4 (Section 5.3), so upgrade paths are `1 → 5`, `2 → 5`, `3 → 5` and `4 → 5`; the repository test count stays 7.
 
 ---
 
@@ -980,9 +1042,10 @@ Contract tests (run against any adapter):
 32. Roster state: `set_state` transitions all four subscription values and `ask_subscribe` without touching name or groups; an absent item raises `NotFound('item', contact)`; an invalid enum value raises `InvalidArgument`.
 33. Pending inbound: `pending_add`, `pending_list` (sorted ascending), and `pending_remove` are idempotent; removing a missing request reports `removed=false`; empty list is zeroed; pending state is separate from roster items.
 34. Roster reopen and transaction rules: items, groups, state and pending requests survive close/reopen; a read transaction allows `get`, `list`, and `pending_list` and rejects `set`, `remove`, `set_state`, `pending_add`, and `pending_remove` with `InvalidArgument`; invalid arguments zero outputs on error.
-35. Schema v4: fresh open creates the roster tables (`roster_items`, `roster_groups`, `roster_pending_in`), adds `messages.offline` and the partial index `ix_messages_offline`, and sets `user_version = 4`; a version-5 database and a negative version are refused; a version-3 database upgrades `3 → 4` preserving existing rows with `offline = 0`; a version-1 database upgrades `1 → 2 → 3 → 4` and remains usable (orphan queries, room claim and a roster item round-trip); the same migration loop covers `v2 → v3 → v4`.
+35. Schema migrations: fresh open creates all tables (including `mam_prefs`/`mam_pref_jids`), adds `messages.offline`/`ix_messages_offline` and `messages.hidden`, and sets `user_version = 5`; a version-6 database and a negative version are refused; a version-3 database upgrades `3 → 4 → 5` preserving existing rows with `offline = 0` and `hidden = 0`; a version-4 database upgrades `4 → 5` preserving rows and room settings; a version-1 database upgrades `1 → 2 → 3 → 4 → 5` and remains usable (orphan queries, room claim, a roster item round-trip and prefs set/get); the same migration loop covers `v2 → v3 → v4 → v5`.
 36. Offline flag: `append` with `offline=true` stores the row pending and `offline=false` stores an ordinary row; an offline row is an ordinary row for `page`, `bounds`, `redact` and `trim`; a duplicate-uid append returns `stored=false`, the stored `ts`, and leaves the stored `offline` flag unchanged.
 37. Offline take order and limits: `offline_take` claims only `offline=1` rows of the named archive in ascending `seq` order (archives are independent); `max_items` stops the batch and leaves the rest pending (`complete=false`) for the next take; `max_bytes` stops before a row that does not fit; a leading pending row larger than `max_bytes` is still returned (first-returnable-row guarantee); successive takes drain the queue and then return an empty page with `complete=true`; repeating a take never duplicates rows; an archive with only online rows or no rows returns an empty `complete=true` page.
 38. Offline take skipping, clearing and arguments: claimed rows have `offline` cleared inside the caller's write transaction (a rollback leaves them pending); a pending row with `stanza` NULL/empty is cleared and skipped without counting or returning, and the next row is still returned; non-offline rows are never taken; a read transaction, `NULL` `tx`/`out`, `NULL`/empty `archive`, `max_items=0` or `max_bytes=0` raise `InvalidArgument`; `max_items > MAX_PAGE` clamps to `MAX_PAGE`; on error `out` is zeroed and the caller rolls back.
+39. MAM prefs: absent `get` returns `found=false`, default `ALWAYS`, empty lists; `set` then `get` round-trips the default and both lists sorted ascending; `set` replaces old lists and isolates owners; duplicate input jids collapse; invalid enum, empty owner, NULL/empty jid, `NULL` output pointers and `set` in a read transaction raise `InvalidArgument` with outputs zeroed; prefs survive close/reopen.
 
 Physically, `seq` must never appear in the API surface: grep the caller tree for it; if it's imported, the design has been broken.

@@ -179,6 +179,20 @@ typedef struct {
 void xmp_string_list_free(xmp_string_list *list);
 
 typedef enum {
+    XMP_MAM_DEFAULT_ALWAYS = 0,
+    XMP_MAM_DEFAULT_NEVER,
+    XMP_MAM_DEFAULT_ROSTER
+} xmp_mam_default;
+
+typedef struct {
+    xmp_mam_default default_pref;
+    xmp_string_list always;
+    xmp_string_list never;
+} xmp_mam_prefs;
+
+void xmp_mam_prefs_free(xmp_mam_prefs *prefs);
+
+typedef enum {
     XMP_AFF_NONE = 0,
     XMP_AFF_OWNER,
     XMP_AFF_ADMIN,
@@ -392,6 +406,21 @@ xmp_status xmp_roster_pending_remove(xmp_txn *tx, const char *owner,
                                      xmp_error *err);
 xmp_status xmp_roster_pending_list(xmp_txn *tx, const char *owner,
                                    xmp_string_list *out, xmp_error *err);
+
+/* Read or write transaction. Out is zeroed on entry. When no stored row
+ * exists, out gets default ALWAYS and empty lists and *found is false;
+ * otherwise *found is true. Lists are sorted ascending by jid. */
+xmp_status xmp_mam_prefs_get(xmp_txn *tx, const char *owner,
+                             xmp_mam_prefs *out, bool *found,
+                             xmp_error *err);
+
+/* Write transaction only (XMP_INVALID_ARGUMENT on a read transaction,
+ * NULL/invalid arguments, an invalid enum, or an empty/NULL jid). Replaces
+ * the owner row and both lists atomically; duplicate jids in a list are
+ * collapsed; an input with entries in both lists is accepted here (the
+ * server rejects that before calling the store). */
+xmp_status xmp_mam_prefs_set(xmp_txn *tx, const char *owner,
+                             const xmp_mam_prefs *prefs, xmp_error *err);
 
 #ifdef __cplusplus
 }
