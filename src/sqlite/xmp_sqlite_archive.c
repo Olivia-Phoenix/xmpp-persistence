@@ -10,13 +10,13 @@
     "SELECT COALESCE(MAX(ts), 0) FROM messages WHERE archive = ?1"
 #define SQL_INSERT_MESSAGE                                                     \
     "INSERT INTO messages (uid, archive, ts, with_jid, kind, body, stanza, "   \
-    "origin_archive, origin_uid, offline) "                                    \
-    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) "                        \
+    "origin_archive, origin_uid, offline, hidden) "                            \
+    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) "                   \
     "ON CONFLICT(uid) DO NOTHING"
 #define SQL_INSERT_MESSAGE_TEXT                                                \
     "INSERT INTO messages (seq, uid, archive, ts, with_jid, kind, body, "      \
-    "stanza, origin_archive, origin_uid, offline) "                            \
-    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) "                   \
+    "stanza, origin_archive, origin_uid, offline, hidden) "                    \
+    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) "              \
     "ON CONFLICT(uid) DO NOTHING"
 #define SQL_UID_LOOKUP "SELECT archive, ts FROM messages WHERE uid = ?1"
 #define SQL_SELECT_SEQ                                                         \
@@ -24,15 +24,17 @@
 #define SQL_EXISTS                                                             \
     "SELECT 1 FROM messages WHERE archive = ?1 AND uid = ?2 LIMIT 1"
 #define SQL_BOUNDS_FIRST                                                       \
-    "SELECT uid, ts FROM messages WHERE archive = ?1 ORDER BY seq ASC LIMIT 1"
+    "SELECT uid, ts FROM messages WHERE archive = ?1 AND hidden = 0 "          \
+    "ORDER BY seq ASC LIMIT 1"
 #define SQL_BOUNDS_LAST                                                        \
-    "SELECT uid, ts FROM messages WHERE archive = ?1 ORDER BY seq DESC LIMIT 1"
+    "SELECT uid, ts FROM messages WHERE archive = ?1 AND hidden = 0 "          \
+    "ORDER BY seq DESC LIMIT 1"
 #define SQL_PAGE_UNFILTERED_ASC                                                \
     "SELECT uid, ts, with_jid, body, stanza FROM messages "                    \
-    "WHERE archive = ?1 ORDER BY seq ASC LIMIT ?2"
+    "WHERE archive = ?1 AND hidden = 0 ORDER BY seq ASC LIMIT ?2"
 #define SQL_PAGE_UNFILTERED_DESC                                               \
     "SELECT uid, ts, with_jid, body, stanza FROM messages "                    \
-    "WHERE archive = ?1 ORDER BY seq DESC LIMIT ?2"
+    "WHERE archive = ?1 AND hidden = 0 ORDER BY seq DESC LIMIT ?2"
 #define SQL_REDACT                                                             \
     "UPDATE messages SET stanza = NULL, body = NULL\n"                         \
     "WHERE (archive = ?1 AND uid = ?2)\n"                                      \
@@ -45,7 +47,10 @@
 #define SQL_OFFLINE_NEXT                                                       \
     "SELECT uid, ts, with_jid, body, stanza FROM messages "                    \
     "WHERE archive = ?1 AND offline = 1 ORDER BY seq ASC"
-#define SQL_OFFLINE_CLEAR "UPDATE messages SET offline = 0 WHERE uid = ?1"
+#define SQL_OFFLINE_CLEAR                                                      \
+    "UPDATE messages SET offline = 0 WHERE uid = ?1 AND hidden = 0"
+#define SQL_OFFLINE_DELETE_HIDDEN                                              \
+    "DELETE FROM messages WHERE uid = ?1 AND hidden = 1"
 #define SQL_OFFLINE_MORE                                                       \
     "SELECT 1 FROM messages WHERE archive = ?1 AND offline = 1 LIMIT 1"
 
@@ -131,6 +136,11 @@ xmp_status xmp_sqlite_prepare_archive(xmp_sqlite_impl *impl, xmp_error *err)
     if (status != XMP_OK) {
         goto fail;
     }
+    status = xmp_sqlite_prepare_one(impl->write_db, SQL_OFFLINE_DELETE_HIDDEN,
+                         &impl->stmt_offline_delete_hidden, err);
+    if (status != XMP_OK) {
+        goto fail;
+    }
     status = xmp_sqlite_prepare_one(impl->write_db, SQL_OFFLINE_MORE,
                          &impl->stmt_offline_more, err);
     if (status != XMP_OK) {
@@ -177,6 +187,8 @@ void xmp_sqlite_finalize_archive(xmp_sqlite_impl *impl)
     impl->stmt_offline_next = NULL;
     sqlite3_finalize(impl->stmt_offline_clear);
     impl->stmt_offline_clear = NULL;
+    sqlite3_finalize(impl->stmt_offline_delete_hidden);
+    impl->stmt_offline_delete_hidden = NULL;
     sqlite3_finalize(impl->stmt_offline_more);
     impl->stmt_offline_more = NULL;
 }
@@ -225,6 +237,10 @@ xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
         entry->stanza.len > (size_t)INT_MAX ||
         (entry->kind != XMP_KIND_CHAT &&
          entry->kind != XMP_KIND_GROUPCHAT)) {
+        xmp_err_set(err, XMP_INVALID_ARGUMENT);
+        return XMP_INVALID_ARGUMENT;
+    }
+    if (entry->hidden && !entry->offline) {
         xmp_err_set(err, XMP_INVALID_ARGUMENT);
         return XMP_INVALID_ARGUMENT;
     }
@@ -319,6 +335,10 @@ xmp_status xmp_sqlite_append(xmp_txn *tx, const char *archive, const char *uid,
     if (status == XMP_OK) {
         status = xmp_sqlite_bind_int64(stmt, base + 10,
                                        entry->offline ? 1 : 0, err);
+    }
+    if (status == XMP_OK) {
+        status = xmp_sqlite_bind_int64(stmt, base + 11,
+                                       entry->hidden ? 1 : 0, err);
     }
     if (status != XMP_OK) {
         return status;
@@ -786,7 +806,8 @@ static xmp_status build_page_sql(const xmp_archive_query *q, bool has_fa,
     memset(&b, 0, sizeof(b));
     xmp_status status = page_sql_add(
         &b,
-        "SELECT uid, ts, with_jid, body, stanza FROM messages WHERE archive = ?",
+        "SELECT uid, ts, with_jid, body, stanza FROM messages "
+        "WHERE archive = ? AND hidden = 0",
         err);
     if (status == XMP_OK && q->with_jid) {
         status = page_sql_add(&b, " AND with_jid = ?", err);
@@ -1130,8 +1151,8 @@ cleanup:
     return status;
 }
 
-static xmp_status offline_clear_row(sqlite3_stmt *stmt, const char *uid,
-                                    xmp_error *err)
+static xmp_status offline_step_row(sqlite3_stmt *stmt, const char *uid,
+                                   xmp_error *err)
 {
     xmp_stmt_reset(stmt);
     xmp_status status = xmp_sqlite_bind_text(stmt, 1, uid, err);
@@ -1145,6 +1166,17 @@ static xmp_status offline_clear_row(sqlite3_stmt *stmt, const char *uid,
     }
     xmp_stmt_reset(stmt);
     return XMP_OK;
+}
+
+static xmp_status offline_finish_row(xmp_sqlite_impl *impl, const char *uid,
+                                     xmp_error *err)
+{
+    xmp_status status = offline_step_row(
+        impl->stmt_offline_delete_hidden, uid, err);
+    if (status != XMP_OK) {
+        return status;
+    }
+    return offline_step_row(impl->stmt_offline_clear, uid, err);
 }
 
 xmp_status xmp_sqlite_offline_take(xmp_txn *tx, const char *archive,
@@ -1166,7 +1198,8 @@ xmp_status xmp_sqlite_offline_take(xmp_txn *tx, const char *archive,
     }
     xmp_sqlite_impl *impl = state->impl;
     if (!impl || state->db != impl->write_db || !impl->stmt_offline_next ||
-        !impl->stmt_offline_clear || !impl->stmt_offline_more) {
+        !impl->stmt_offline_clear || !impl->stmt_offline_delete_hidden ||
+        !impl->stmt_offline_more) {
         return xmp_sqlite_fail(err, XMP_UNAVAILABLE);
     }
     size_t lim = max_items > XMP_MAX_PAGE ? XMP_MAX_PAGE : max_items;
@@ -1267,18 +1300,16 @@ xmp_status xmp_sqlite_offline_take(xmp_txn *tx, const char *archive,
     }
     xmp_stmt_reset(stmt);
 
-    /* Clear offline only after the scan statement is reset: modifying the
+    /* Clear or delete only after the scan statement is reset: modifying the
      * table mid-SELECT is documented-undefined behavior in SQLite. */
     for (size_t i = 0; i < out->count; i++) {
-        status = offline_clear_row(impl->stmt_offline_clear, out->items[i].uid,
-                                   err);
+        status = offline_finish_row(impl, out->items[i].uid, err);
         if (status != XMP_OK) {
             goto fail;
         }
     }
     for (size_t i = 0; i < skip_count; i++) {
-        status =
-            offline_clear_row(impl->stmt_offline_clear, skip_uids[i], err);
+        status = offline_finish_row(impl, skip_uids[i], err);
         if (status != XMP_OK) {
             goto fail;
         }

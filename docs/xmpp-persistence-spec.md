@@ -52,6 +52,7 @@ Statuses: **settled** — Olivia decided. **default** — proposed in the design
 | D24 | The administration operations of D14 are guarded and preserve identity. An *orphan* is an issued generation that is not the live room's, with at least one row; the set is derived from `room_generations`, never from parsing an archive id. `orphan_delete` removes one orphaned generation's `messages` rows only: it refuses the live room's archive (`WrongState`), never touches user archives or the ledger. `room_graft` re-keys an orphaned generation's rows into the live room's archive in place, preserving `uid`, stored `ts`, stanza bytes and `seq` order; it rewrites no timestamp, so a grafted archive is ordered by `seq` and may be `ts`-non-monotonic (Section 6.7). It re-points mirror `origin_archive` to the target so `redact` still cascades. Both take `(room, generation)`, not an `ArchiveId`. | default |
 | D25 | Pending offline messages are ordinary archive rows flagged by `messages.offline` (schema v4), not a separate spool table. `xmp_offline_take` claims rows with `offline = 1` of one archive in `seq` order inside the caller's write transaction (at most `max_items` and `max_bytes` of stored stanza bytes, first returnable row always returned even if oversize), then clears `offline` on the rows it claimed once the scan statement is reset. Delivery is at-most-once: a claimed row is never returned again, including after a restart; a row is never returned twice and a claimed batch lost in flight stays archived but is no longer pending. Pending rows with no stanza (redacted) are cleared and skipped without counting or returning, so a take never returns an empty page with `complete = false` while a returnable pending row exists; `complete` is true iff no pending row remains for the archive after the call. `offline` rows are otherwise ordinary rows for `page`, `bounds`, `redact` and `trim`. | default |
 | D26 | MAM preferences are durable per-owner rows in schema v5 (`mam_prefs` default preference plus `mam_pref_jids` `always`/`never` lists). `get` returns default `always` with `found = false` and empty lists when absent, and sorted lists when present. `set` is write-transaction only and atomically replaces the owner's preference and both lists, collapsing duplicates; owner and JID strings are opaque to the store, and the same JID appearing in both lists is accepted by the store (the server rejects it before calling). | default |
+| D27 | Hidden offline rows (`messages.hidden`, schema v5) exist for delivery without archiving visibility. `NewMessage.hidden` requires `offline = true` (otherwise `InvalidArgument`); a duplicate-uid append leaves the existing row's hidden/offline flags untouched. `page` (every query variant) and `bounds` ignore rows with `hidden = 1`: they never count toward `complete`, `first`/`last`, or bounds, and an archive with only hidden rows has no bounds and an empty complete page. `offline_take` still scans and returns hidden pending rows; after the scan statement is reset, each claimed and skipped uid is finished by `DELETE FROM messages WHERE uid = :uid AND hidden = 1` followed by `UPDATE messages SET offline = 0 WHERE uid = :uid AND hidden = 0`, so hidden rows are removed after delivery (or skipped-redaction) and non-hidden rows have `offline` cleared. `complete` still counts remaining hidden and non-hidden pending rows. `exists`, `redact`, `trim`, `purge_archive` and cursor/filter id resolution treat hidden rows as ordinary rows (lookup and admin deletes by uid/archive are unchanged; hidden rows are never wire-visible). | default |
 
 ---
 
@@ -82,7 +83,8 @@ BareJid     = str    # canonical bare JID
 Kind              = 'chat' | 'groupchat'   # 'groupchat' ⇔ a room-archive row or a mirror of one
 NewMessage        { kind: Kind, with_jid: BareJid, ts: Timestamp, stanza: StanzaBlob, body: str | None,
                     mirror_of: tuple[ArchiveId, StanzaUid] | None,   # non-None only on a mirror row
-                    offline: bool }   # True = pending offline message (D25); False = ordinary row
+                    offline: bool,    # True = pending offline message (D25); False = ordinary row
+                    hidden: bool }    # True only with offline (D27); hidden pending offline row
 ArchivedMessage   { uid: StanzaUid, ts: Timestamp, with_jid: BareJid,
                     stanza: StanzaBlob | None, body: str | None }   # stanza None ⇔ redacted
 AppendResult      { stored: bool, ts: Timestamp }
@@ -107,7 +109,7 @@ Role              = 'moderator' | 'participant' | 'visitor' | None
 - user archive, mirrored groupchat message → the room's bare JID
 - room archive → the sending occupant's bare JID
 
-`kind` and `mirror_of` are likewise the caller's: `mirror_of=(room, room_uid)` on a mirror row, `None` everywhere else; `kind='groupchat'` on room-archive rows and mirror rows, `'chat'` on all other user-archive rows. `ArchivedMessage` carries neither — the blob's `type` already says it, the layer never routes on them, and they exist only for the D21 filter and the D22 cascade. `offline` is also the caller's: `True` marks the new row pending offline delivery for its archive, `False` stores an ordinary archive row (the default for rows written before schema v4 and for every non-offline caller).
+`kind` and `mirror_of` are likewise the caller's: `mirror_of=(room, room_uid)` on a mirror row, `None` everywhere else; `kind='groupchat'` on room-archive rows and mirror rows, `'chat'` on all other user-archive rows. `ArchivedMessage` carries neither — the blob's `type` already says it, the layer never routes on them, and they exist only for the D21 filter and the D22 cascade. `offline` is also the caller's: `True` marks the new row pending offline delivery for its archive, `False` stores an ordinary archive row (the default for rows written before schema v4 and for every non-offline caller). `hidden` is the caller's hidden-offline flag (D27): `True` is valid only with `offline = True` (otherwise `InvalidArgument`) and stores a row that is invisible to `page`/`bounds` and deleted by `offline_take` after delivery or redacted skip.
 
 **How the uid and the blob relate.** The stanza-id is part of the blob, so the uid must exist before the blob is serialized: `uid = new_uid()`, inject `<stanza-id xmlns='urn:xmpp:sid:0' id='uid' by='<archive owner bare JID>'/>`, serialize, append. One uid per stored item; anything the server later shows the client for that item — `<result id>`, RSM `<first>`/`<last>`, the live stanza's `<stanza-id/>` — is the same string byte for byte.[^1][^2] A mirror row is a second item in a second archive, so it gets its own `uid` and its own `<stanza-id/>` (`by` = the user's bare JID); the room's `<stanza-id/>` stays in that blob because its `by` differs. Both ids are stable; clients correlate the two copies on the pair or on `<origin-id/>`.[^21]
 
@@ -143,27 +145,31 @@ append(tx, archive: ArchiveId, uid: StanzaUid, entry: NewMessage) -> AppendResul
     Insert if absent. If uid already exists in this archive: return stored=False and the
     stored ts (no error). If uid exists in a different archive: raise InvalidArgument.
     Returns the ts actually stored (which may exceed entry.ts — Section 6.1).
-    Stores entry.kind, entry.offline (D25) and, when present, the entry.mirror_of
-    back-reference; a duplicate-uid append leaves the existing row's offline flag
-    unchanged. No existence check on a mirror's source: it may be trimmed later (Section 6.6).
+    Stores entry.kind, entry.offline (D25), entry.hidden (D27, requires offline)
+    and, when present, the entry.mirror_of back-reference; a duplicate-uid append
+    leaves the existing row's offline and hidden flags unchanged. No existence
+    check on a mirror's source: it may be trimmed later (Section 6.6).
 
 offline_take(tx, archive: ArchiveId, max_items: int, max_bytes: int) -> ArchivePage
-    Write transaction only. Claims pending rows (offline = 1) of archive in seq order:
-    at most max_items (>= 1, clamped to MAX_PAGE 1000) and at most max_bytes (>= 1)
-    of stored stanza bytes, always returning the first returnable pending row even
-    when it alone exceeds max_bytes. Clears offline on the rows claimed (and on any
-    pending row with no stanza, which is skipped and not counted or returned).
-    complete is true iff no pending row remains for archive after the call. Empty or
-    missing archive returns an empty page with complete = true. On error out is
-    zeroed and the caller rolls back. Details in Sections 5.5 and 6.8.
+    Write transaction only. Claims pending rows (offline = 1, hidden or not) of archive
+    in seq order: at most max_items (>= 1, clamped to MAX_PAGE 1000) and at most
+    max_bytes (>= 1) of stored stanza bytes, always returning the first returnable
+    pending row even when it alone exceeds max_bytes. Deletes hidden claimed rows and
+    clears offline on non-hidden claimed rows (and on pending rows with no stanza,
+    which are skipped and not counted or returned). complete is true iff no pending
+    row remains for archive after the call. Empty or missing archive returns an empty
+    page with complete = true. On error out is zeroed and the caller rolls back.
+    Details in Sections 5.5 and 6.8.
 
 page(tx, archive: ArchiveId, q: ArchiveQuery) -> ArchivePage
     Read-only. Eager: all id resolution happens before a page is returned, so the caller can
     emit nothing until it holds the result. Raises NotFound for any unresolvable id.
+    Rows with hidden = 1 are excluded from every page query (D27).
 
 bounds(tx, archive: ArchiveId) -> ArchiveBounds | None
-    Read-only. None if the archive holds no rows; otherwise its first and last rows in
-    archive order with their stored ts. Backs the 0313 archive-metadata query.[^17]
+    Read-only. None if the archive holds no non-hidden rows (D27); otherwise its first
+    and last rows in archive order with their stored ts. Backs the 0313
+    archive-metadata query.[^17]
 
 exists(tx, archive: ArchiveId, uid: StanzaUid) -> bool
 
@@ -398,7 +404,7 @@ CREATE INDEX ix_messages_offline      ON messages (archive, seq) WHERE offline =
 - `uid` is a plain `TEXT`; the `UNIQUE` index gives the global uniqueness check (D16).
 - `kind` and `origin_*` are written by the adapter from `NewMessage`; the `DEFAULT 'chat'` exists only so a migration over an existing table has a value. `origin_uid` deliberately has no foreign key: the full uuid already identifies a row uniquely, and trimming the source must not block or cascade on the mirrors (D22).
 - `offline` is written by the adapter from `NewMessage.offline` (`1` pending offline message, `0` ordinary row; `DEFAULT 0` so pre-v4 rows upgrade as ordinary). The partial index `ix_messages_offline (archive, seq) WHERE offline = 1` serves `offline_take`'s ordered scan; `offline` is cleared to `0` when `offline_take` claims the row (Section 6.8, D25).
-- `hidden` is added by schema v5 (`0005_mam_prefs.sql`) with `DEFAULT 0`, so every pre-v5 row and every row appended without a hidden flag starts as `0`.
+- `hidden` is added by schema v5 (`0005_mam_prefs.sql`) with `DEFAULT 0`, so every pre-v5 row and every row appended without a hidden flag starts as `0`. It is written as `1` only from `NewMessage.hidden` when `offline = 1` (D27); hidden rows are excluded from `page`/`bounds` but are ordinary for `exists`/`redact`/`trim`/`purge_archive`, and `offline_take` deletes them once scanned.
 - Optional hardening, safe because the writer is serialized — reject any attempt to break monotonicity:
   ```sql
   CREATE TRIGGER trg_messages_ts_monotonic
@@ -565,25 +571,27 @@ CREATE TABLE roster_pending_in (
 
 Offline messages are ordinary archive rows marked pending by the `messages.offline` column (D25); there is no second spool table. The C API is in `include/xmpp_persistence.h`:
 
-- `xmp_new_message` gains a trailing `bool offline` (`false` for every non-offline caller); `xmp_append` stores it as `offline = 1` or `0`. A duplicate-uid append (`stored = false`) returns the stored ts and leaves the existing row's flag untouched.
-- `xmp_offline_take(tx, archive, max_items, max_bytes, out, err)` (the port operation `offline_take` of Section 4.2) claims pending rows of `archive` in `seq` order in the caller's write transaction and clears `offline` on them.
+- `xmp_new_message` gains a trailing `bool offline` (`false` for every non-offline caller); `xmp_append` stores it as `offline = 1` or `0`. It also gains a trailing `bool hidden` after `offline` (D27): `hidden = true` with `offline = false` is `XMP_INVALID_ARGUMENT` and stores nothing; a valid hidden row is stored as `hidden = 1`. A duplicate-uid append (`stored = false`) returns the stored ts and leaves the existing row's `offline` and `hidden` flags untouched.
+- `xmp_offline_take(tx, archive, max_items, max_bytes, out, err)` (the port operation `offline_take` of Section 4.2) claims pending rows of `archive` in `seq` order in the caller's write transaction, clears `offline` on non-hidden ones, and deletes hidden ones.
 
 ```sql
 SELECT uid, ts, with_jid, body, stanza FROM messages
-WHERE archive = :A AND offline = 1 ORDER BY seq ASC;
+WHERE archive = :A AND offline = 1 ORDER BY seq ASC;   -- hidden rows included
 -- scan with the partial index ix_messages_offline; reset the statement
-UPDATE messages SET offline = 0 WHERE uid = :uid;   -- for each claimed row
+DELETE FROM messages WHERE uid = :uid AND hidden = 1;   -- for each claimed row
+UPDATE messages SET offline = 0 WHERE uid = :uid AND hidden = 0;
+-- the same delete then clear pair runs for each skipped (stanza-less) uid
 SELECT 1 FROM messages WHERE archive = :A AND offline = 1 LIMIT 1;  -- complete?
 ```
 
 Semantics (pinned by `tests/contract_archive.c` in both SQLite variants):
 
 - **Transaction:** requires a write transaction and a backend that implements `offline_take`; a read transaction, `NULL` `tx`/`out`, `NULL` or empty `archive`, `max_items == 0` or `max_bytes == 0` → `XMP_INVALID_ARGUMENT`. `max_items` is clamped to `MAX_PAGE` (1000). On any error `out` is zeroed and the transaction is left for the caller to roll back.
-- **Order and limits:** each take scans the named archive and claims its pending rows in ascending `seq` order; independent archives are claimed independently. The scan stops at `max_items` claimed rows or before a row whose stored stanza bytes would push the total over `max_bytes`; the first returnable row is always claimed even when it alone exceeds `max_bytes`.
-- **Stanza-less rows:** a pending row with `stanza IS NULL` (or zero-length) is redacted; it is cleared (`offline = 0`) and skipped, not counted or returned. The first-returnable-row guarantee means a take never returns an empty page with `complete = false`: if returnable pending rows remain, at least the first is returned.
-- **Clearing and at-most-once:** `offline` is cleared only after the SELECT statement is reset (never while it is stepping, which is SQLite-documented undefined behavior and interacts badly with the partial index), inside the same write transaction. The UPDATEs happen before the `complete` probe. A claimed row is never returned by a later take, including after reopen/restart; a batch that is committed and then lost in flight is at-most-once (the rows stay archived as ordinary rows, no longer pending).
-- **Result:** `xmp_archive_page` shape (`items`, `count`, `complete`, `has_items`, `first_uid`, `last_uid`), with copies of `uid`, `ts`, `with_jid`, `body`, `stanza`. `complete` is true iff no row with `offline = 1` remains for `archive` after the call; an empty queue, an archive containing only non-offline rows, or an unknown archive returns an empty page with `complete = true` and `has_items = false` (first/last uid empty).
-- **Other operations:** an offline row is an ordinary row for `page`, `bounds`, `redact`, `trim` and `purge_archive` (MAM sees pending offline rows; `redact` clears `stanza`/`body` but not `offline`, so a later take skips and clears it).
+- **Order and limits:** each take scans the named archive and claims its pending rows (hidden or not) in ascending `seq` order; independent archives are claimed independently. The scan stops at `max_items` claimed rows or before a row whose stored stanza bytes would push the total over `max_bytes`; the first returnable row is always claimed even when it alone exceeds `max_bytes`.
+- **Stanza-less rows:** a pending row with `stanza IS NULL` (or zero-length) is redacted; it is skipped, not counted or returned. A non-hidden one is cleared (`offline = 0`); a hidden one is deleted. The first-returnable-row guarantee means a take never returns an empty page with `complete = false`: if returnable pending rows remain, at least the first is returned.
+- **Clearing, deleting and at-most-once:** the delete-hidden and clear-offline statements run only after the SELECT statement is reset (never while it is stepping, which is SQLite-documented undefined behavior and interacts badly with the partial index), inside the same write transaction. The updates happen before the `complete` probe. A claimed row is never returned by a later take, including after reopen/restart; a batch that is committed and then lost in flight is at-most-once (non-hidden rows stay archived as ordinary rows no longer pending; hidden rows are gone).
+- **Result:** `xmp_archive_page` shape (`items`, `count`, `complete`, `has_items`, `first_uid`, `last_uid`), with copies of `uid`, `ts`, `with_jid`, `body`, `stanza`. Hidden rows are returned exactly like non-hidden ones. `complete` is true iff no row with `offline = 1` (hidden or not) remains for `archive` after the call; an empty queue, an archive containing only non-offline rows, or an unknown archive returns an empty page with `complete = true` and `has_items = false` (first/last uid empty).
+- **Other operations:** a non-hidden offline row is an ordinary row for `page`, `bounds`, `redact`, `trim` and `purge_archive` (MAM sees pending offline rows; `redact` clears `stanza`/`body` but not `offline`, so a later take skips and clears it). A hidden offline row (D27) is invisible to `page` and `bounds` (they always filter `hidden = 0`), while `exists`, `redact`, `trim`, `purge_archive` and cursor/filter id resolution treat it as an ordinary row; redacting a hidden row clears `stanza`/`body`, so a later take skips and deletes it.
 
 Schema `0004_offline.sql`:
 
@@ -649,7 +657,7 @@ ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
 
 - `mam_prefs` holds one row per owner with its default preference (`always`, `never` or `roster`); an absent row reads as `ALWAYS` with empty lists.
 - `mam_pref_jids` holds the `always` and `never` lists keyed by `(owner, list, jid)`, with `list` checked to the two values and a cascading foreign key to `mam_prefs(owner)` (requiring `foreign_keys = ON`, as for rooms and roster groups). `set` deletes all JID rows for the owner and reinserts the replacement lists.
-- The same migration adds `messages.hidden INTEGER NOT NULL DEFAULT 0`; existing rows upgrade as `hidden = 0`.
+- The same migration adds `messages.hidden INTEGER NOT NULL DEFAULT 0`; existing rows upgrade as `hidden = 0`. Hidden rows are pending offline rows excluded from `page`/`bounds` and deleted after `offline_take` (D27, Section 5.5).
 - The SQLite adapter implements the operations in `src/sqlite/xmp_sqlite_prefs.c` with cached prepared statements (`stmt_prefs_get`, `stmt_prefs_upsert`, `stmt_prefs_jids_delete`, `stmt_prefs_jid_insert`, `stmt_prefs_jids_list`; `xmp_sqlite_prepare_prefs` / `xmp_sqlite_finalize_prefs`), backend-table entries in `src/xmp_internal.h`, `src/xmp_api.c` wrappers and the free helper in `src/xmp_values.c`. Contract tests in `tests/contract_prefs.c` (`xmp_contract_prefs`, called from both `xmp_contract_sqlite` and `xmp_alt_contract`) cover defaults, round-trip/replace, invalid arguments/read-tx rejection and owner isolation; `tests/test_sqlite_open.c` checks the two tables and `messages.hidden`, plus a v4→v5 upgrade preserving rows and room settings. Migration `0005_mam_prefs` runs when a database is at version 4 (Section 5.3), so upgrade paths are `1 → 5`, `2 → 5`, `3 → 5` and `4 → 5`; the repository test count stays 7.
 
 ---
@@ -661,8 +669,10 @@ ALTER TABLE messages ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
 ```
 ts_eff = max(entry.ts, SELECT COALESCE(MAX(ts), 0) FROM messages WHERE archive = A)
 
-INSERT INTO messages (uid, archive, ts, with_jid, kind, body, stanza, origin_archive, origin_uid, offline)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+if entry.hidden and not entry.offline: raise InvalidArgument   # nothing stored (D27)
+
+INSERT INTO messages (uid, archive, ts, with_jid, kind, body, stanza, origin_archive, origin_uid, offline, hidden)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
 ON CONFLICT(uid) DO NOTHING;
 
 if changes() == 1: return AppendResult(stored=True, ts=ts_eff)
@@ -672,7 +682,7 @@ else:
   return AppendResult(stored=False, ts=row.ts)
 ```
 
-`stored=False` is the idempotency path: a retried append (crash recovery, or a client's stanza retransmitted through stream management) does not produce a second row. One uid means one message, forever.[^9] `seq` is omitted from the INSERT and assigned by `AUTOINCREMENT`. `entry.offline` is stored as `offline = 1`/`0`; a duplicate-uid append returns before modifying the row and leaves the stored flag unchanged.
+`stored=False` is the idempotency path: a retried append (crash recovery, or a client's stanza retransmitted through stream management) does not produce a second row. One uid means one message, forever.[^9] `seq` is omitted from the INSERT and assigned by `AUTOINCREMENT`. `entry.offline` is stored as `offline = 1`/`0` and `entry.hidden` as `hidden = 1`/`0`; `hidden = true` requires `offline = true`. A duplicate-uid append returns before modifying the row and leaves the stored `offline` and `hidden` flags unchanged.
 
 ### 6.2 page
 
@@ -685,7 +695,7 @@ f_after  = seq_of(A, q.filter_after_id)  if ...               else None   # NotF
 f_before = seq_of(A, q.filter_before_id) if ...               else None   # NotFound('filter')
 id_seqs  = [seq_of(A, u) for u in q.filter_ids]                          # NotFound('filter') on any miss
 
-where = ['archive = :A']; args = {'A': A}
+where = ['archive = :A', 'hidden = 0']; args = {'A': A}   # hidden rows never appear (D27)
 if q.with_jid:         where += ['with_jid = :w']; args['w'] = q.with_jid
 if q.start is not None: where += ['ts >= :start']; args['start'] = q.start
 if q.end   is not None: where += ['ts <  :end'];   args['end'] = q.end
@@ -717,6 +727,7 @@ Notes that matter to the caller:
 - Omit `<count>` and `<first index=…>` (D15).[^11]
 - An empty page with `complete=true` is a valid answer (no matching messages). Only unknown ids raise.
 - A cursor from a destroyed room's earlier generation is not special: its uid is not in the current archive, so it is `NotFound('cursor')` exactly like a trimmed uid (D23). The caller emits `item-not-found` and the client re-bootstraps; nothing in this layer distinguishes the two cases.
+- Rows with `hidden = 1` (D27) never appear in a page, count toward `complete`, or become `first`/`last`; the unfiltered ASC/DESC statements and the dynamic query always carry `AND hidden = 0`. Cursor and filter id resolution itself is unchanged, so a hidden row's uid still resolves by archive/uid like any existing row.
 
 ### 6.3 redact
 
@@ -737,7 +748,7 @@ if boundary is NULL:
 DELETE FROM messages WHERE archive = A AND seq < :boundary
 ```
 
-Prefix by construction, so no holes;[^7] never reuses a uid (D1); trimmed uids now raise `NotFound` at `page()`, so the client drops its cursor and re-bootstraps with `<before/>` or a `start` timestamp.[^13] `trim` is not idempotent-in-reverse, and that's fine.
+Prefix by construction, so no holes;[^7] never reuses a uid (D1); trimmed uids now raise `NotFound` at `page()`, so the client drops its cursor and re-bootstraps with `<before/>` or a `start` timestamp.[^13] `trim` is not idempotent-in-reverse, and that's fine. Hidden rows are ordinary rows for trim: they participate in the `MIN(seq)` boundary and are deleted by the prefix delete like any other row (D27).
 
 ### 6.5 Room lifecycle
 
@@ -904,7 +915,7 @@ Both statements run in the caller's one write transaction.
 
 ### 6.8 Offline take
 
-`offline_take` claims pending offline messages in archive order inside the caller's write transaction (D25, Section 5.5). It reads rows with `offline = 1` for one archive through `ix_messages_offline` in ascending `seq` order, buffers row copies, resets the scan statement, and only then clears `offline` on every claimed and skipped row:
+`offline_take` claims pending offline messages in archive order inside the caller's write transaction (D25/D27, Section 5.5). It reads rows with `offline = 1` (hidden or not) for one archive through `ix_messages_offline` in ascending `seq` order, buffers row copies, resets the scan statement, and only then deletes hidden rows and clears `offline` on non-hidden rows for every claimed and skipped uid:
 
 ```
 lim = min(max_items, MAX_PAGE)
@@ -915,16 +926,19 @@ for each row in SELECT uid, ts, with_jid, body, stanza FROM messages
     append row copy (uid, ts, with_jid, body, stanza); bytes += len; got += 1
     if got == lim: break
 reset SELECT
-UPDATE messages SET offline = 0 WHERE uid = :uid    # each claimed row and each skipped uid
+for each claimed uid and each skipped uid:
+    DELETE FROM messages WHERE uid = :uid AND hidden = 1
+    UPDATE messages SET offline = 0 WHERE uid = :uid AND hidden = 0
 complete = NOT EXISTS (SELECT 1 FROM messages WHERE archive = :A AND offline = 1)
 return ArchivePage(items, complete, first_uid, last_uid)
 ```
 
 - The limit check applies only once at least one row is claimed, which is the first-returnable-row guarantee: a single leading pending row larger than `max_bytes` is returned alone and later rows stay pending; a take never returns an empty page with `complete = false` while a returnable pending row exists.
-- The clears happen only after the SELECT is reset (SQLite-documented undefined behavior to modify rows being read by the active scan, aggravated by the partial index) and before the `complete` probe, all inside the caller's transaction. If the caller rolls back, every row stays pending; once committed, a row is never returned again (at-most-once, D25). A crash between commit and emission loses only the claimed batch: those rows remain in the archive with `offline = 0`.
-- Skipped stanza-less (redacted) pending rows are cleared, consume neither `max_items` nor `max_bytes`, and are not returned. `max_items` and `max_bytes` count returned rows and stored stanza bytes only.
+- The delete/clear updates happen only after the SELECT is reset (SQLite-documented undefined behavior to modify rows being read by the active scan, aggravated by the partial index) and before the `complete` probe, all inside the caller's transaction. If the caller rolls back, every row stays pending; once committed, a row is never returned again (at-most-once, D25). A crash between commit and emission loses only the claimed batch: non-hidden rows remain in the archive with `offline = 0`; hidden rows were already deleted.
+- Skipped stanza-less (redacted) pending rows consume neither `max_items` nor `max_bytes` and are not returned: non-hidden rows are cleared, hidden rows are deleted. `max_items` and `max_bytes` count returned rows and stored stanza bytes only.
 - `offline_take` has no cursor, filter or RSM arguments and never raises `NotFound`: an unknown archive (or one with no pending rows) returns an empty page with `complete = true`, `has_items = false`.
 - On any store error `out` is zeroed and the transaction is left to the caller to roll back; a partial batch is never reported as success.
+- Non-hidden offline rows remain ordinary archive rows for `page`/`bounds`/`redact`/`trim`; hidden offline rows are excluded from `page`/`bounds` (whose SQL always adds `hidden = 0`) and are ordinary for `exists`/`redact`/`trim`/`purge_archive` (D27). `complete` counts remaining hidden and non-hidden pending rows.
 
 ---
 
@@ -1047,5 +1061,6 @@ Contract tests (run against any adapter):
 37. Offline take order and limits: `offline_take` claims only `offline=1` rows of the named archive in ascending `seq` order (archives are independent); `max_items` stops the batch and leaves the rest pending (`complete=false`) for the next take; `max_bytes` stops before a row that does not fit; a leading pending row larger than `max_bytes` is still returned (first-returnable-row guarantee); successive takes drain the queue and then return an empty page with `complete=true`; repeating a take never duplicates rows; an archive with only online rows or no rows returns an empty `complete=true` page.
 38. Offline take skipping, clearing and arguments: claimed rows have `offline` cleared inside the caller's write transaction (a rollback leaves them pending); a pending row with `stanza` NULL/empty is cleared and skipped without counting or returning, and the next row is still returned; non-offline rows are never taken; a read transaction, `NULL` `tx`/`out`, `NULL`/empty `archive`, `max_items=0` or `max_bytes=0` raise `InvalidArgument`; `max_items > MAX_PAGE` clamps to `MAX_PAGE`; on error `out` is zeroed and the caller rolls back.
 39. MAM prefs: absent `get` returns `found=false`, default `ALWAYS`, empty lists; `set` then `get` round-trips the default and both lists sorted ascending; `set` replaces old lists and isolates owners; duplicate input jids collapse; invalid enum, empty owner, NULL/empty jid, `NULL` output pointers and `set` in a read transaction raise `InvalidArgument` with outputs zeroed; prefs survive close/reopen.
+40. Hidden offline rows (D27): `append` with `hidden=true, offline=false` raises `InvalidArgument` and stores nothing; hidden offline rows are excluded from `page` (forward, backward/last-page, filtered dynamic SQL) and `bounds`, and an archive with only hidden rows has no bounds and an empty complete page; `offline_take` returns hidden rows in `seq` order with full fields and deletes them after commit while leaving non-hidden claimed rows present with `offline=0`; a redacted (stanza-less) hidden pending row is skipped and deleted; a duplicate-uid append with different hidden/offline flags returns `stored=false` and leaves the existing row's flags unchanged (visible stays visible, hidden stays hidden); `exists`, `redact`, `trim` (boundary and prefix) and `purge_archive` still find and delete hidden rows.
 
 Physically, `seq` must never appear in the API surface: grep the caller tree for it; if it's imported, the design has been broken.

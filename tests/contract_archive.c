@@ -2189,6 +2189,23 @@ static int append_flagged(xmp_txn *tx, const char *archive,
     return 0;
 }
 
+static int append_flags(xmp_txn *tx, const char *archive,
+                        char uid_out[XMP_UID_BUF], unsigned uid_n,
+                        const char *with_jid, int64_t ts, bool offline,
+                        bool hidden, const char *stanza, const char *body)
+{
+    xmp_test_uid(uid_out, uid_n);
+    xmp_new_message m = xmp_test_msg(with_jid, ts, stanza, body);
+    m.offline = offline;
+    m.hidden = hidden;
+    xmp_append_result r;
+    xmp_error e;
+    if (xmp_append(tx, archive, uid_out, &m, &r, &e) != XMP_OK || !r.stored) {
+        return 1;
+    }
+    return 0;
+}
+
 static int item_has(const xmp_archived_message *m, const char *uid,
                     int64_t ts, const char *with_jid, const char *body,
                     const char *stanza)
@@ -2594,6 +2611,451 @@ static int test_offline_take_invalid_arguments(const xmp_test_backend *b)
     return 0;
 }
 
+static int test_hidden_requires_offline(const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    xmp_append_result r;
+    char u1[XMP_UID_BUF];
+    xmp_test_uid(u1, 2700);
+
+    XMP_CHECK(xmp_test_open(b, "hidden-requires-offline", &db, &p) == XMP_OK);
+    xmp_new_message m =
+        xmp_test_msg("bob@x", 100, "<message id='h'/>", "h");
+    m.offline = false;
+    m.hidden = true;
+    xmp_txn *tx = xmp_test_write(p);
+    r.stored = true;
+    r.ts = 99;
+    XMP_CHECK(xmp_append(tx, "alice@x", u1, &m, &r, &e) ==
+              XMP_INVALID_ARGUMENT);
+    XMP_CHECK(e.code == XMP_INVALID_ARGUMENT);
+    XMP_CHECK(r.stored == false && r.ts == 0);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    bool ex = true;
+    XMP_CHECK(xmp_exists(tx, "alice@x", u1, &ex, &e) == XMP_OK && !ex);
+    xmp_archive_bounds bd;
+    memset(&bd, 0xAB, sizeof(bd));
+    bool has = true;
+    XMP_CHECK(xmp_bounds(tx, "alice@x", &bd, &has, &e) == XMP_OK);
+    XMP_CHECK(!has && bd.first_uid[0] == '\0' && bd.last_uid[0] == '\0' &&
+              bd.first_ts == 0 && bd.last_ts == 0);
+    xmp_archive_query q;
+    xmp_archive_page pg;
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 0 && pg.complete && !pg.has_items);
+    xmp_archive_page_free(&pg);
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
+static int test_hidden_rows_invisible_to_mam(const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    char vis[XMP_UID_BUF], hid[XMP_UID_BUF], only[XMP_UID_BUF];
+    static const char *const s_vis = "<message id='vis'/>";
+    static const char *const s_hid = "<message id='hid'/>";
+    static const char *const s_only = "<message id='only'/>";
+
+    XMP_CHECK(xmp_test_open(b, "hidden-invisible", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    XMP_CHECK(append_flagged(tx, "alice@x", vis, 2800, "bob@x", 100, false,
+                             s_vis, "vis") == 0);
+    XMP_CHECK(append_flags(tx, "alice@x", hid, 2801, "bob@x", 200, true,
+                           true, s_hid, "hid") == 0);
+    XMP_CHECK(append_flags(tx, "only@x", only, 2802, "bob@x", 300, true,
+                           true, s_only, "only") == 0);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    xmp_archive_query q;
+    xmp_archive_page pg;
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 1 && pg.complete && pg.has_items);
+    XMP_CHECK(strcmp(pg.first_uid, vis) == 0 &&
+              strcmp(pg.last_uid, vis) == 0);
+    XMP_CHECK(page_has(&pg, 0, vis, 100, "bob@x"));
+    XMP_CHECK(item_has(&pg.items[0], vis, 100, "bob@x", "vis", s_vis));
+    xmp_archive_page_free(&pg);
+
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    q.rsm_last_page = true;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 1 && pg.complete && pg.has_items);
+    XMP_CHECK(page_has(&pg, 0, vis, 100, "bob@x"));
+    xmp_archive_page_free(&pg);
+
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    q.with_jid = "bob@x";
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 1 && pg.complete && pg.has_items);
+    XMP_CHECK(page_has(&pg, 0, vis, 100, "bob@x"));
+    xmp_archive_page_free(&pg);
+
+    xmp_archive_bounds bd;
+    memset(&bd, 0xAB, sizeof(bd));
+    bool has = false;
+    XMP_CHECK(xmp_bounds(tx, "alice@x", &bd, &has, &e) == XMP_OK);
+    XMP_CHECK(has && strcmp(bd.first_uid, vis) == 0 && bd.first_ts == 100 &&
+              strcmp(bd.last_uid, vis) == 0 && bd.last_ts == 100);
+
+    bool ex = false;
+    XMP_CHECK(xmp_exists(tx, "alice@x", hid, &ex, &e) == XMP_OK && ex);
+
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_page(tx, "only@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 0 && pg.complete && !pg.has_items);
+    XMP_CHECK(pg.first_uid[0] == '\0' && pg.last_uid[0] == '\0');
+    xmp_archive_page_free(&pg);
+
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    q.with_jid = "bob@x";
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_page(tx, "only@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 0 && pg.complete && !pg.has_items);
+    xmp_archive_page_free(&pg);
+
+    memset(&bd, 0xAB, sizeof(bd));
+    has = true;
+    XMP_CHECK(xmp_bounds(tx, "only@x", &bd, &has, &e) == XMP_OK);
+    XMP_CHECK(!has && bd.first_uid[0] == '\0' && bd.last_uid[0] == '\0' &&
+              bd.first_ts == 0 && bd.last_ts == 0);
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
+static int test_hidden_offline_take_delivers_and_deletes(
+    const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    char u1[XMP_UID_BUF], u2[XMP_UID_BUF], uh[XMP_UID_BUF];
+    static const char *const s1 = "<message id='v1'/>";
+    static const char *const s2 = "<message id='h1'/>";
+    static const char *const sh = "<message id='only'/>";
+
+    XMP_CHECK(xmp_test_open(b, "hidden-offline-take", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    XMP_CHECK(append_flagged(tx, "alice@x", u1, 2900, "bob@x", 100, true,
+                             s1, "v1") == 0);
+    XMP_CHECK(append_flags(tx, "alice@x", u2, 2901, "bob@x", 200, true, true,
+                           s2, "h1") == 0);
+    XMP_CHECK(append_flags(tx, "only@x", uh, 2902, "bob@x", 300, true, true,
+                           sh, "only") == 0);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_write(p);
+    xmp_archive_page pg;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_offline_take(tx, "alice@x", 10, 1024, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 2 && pg.complete && pg.has_items);
+    XMP_CHECK(strcmp(pg.first_uid, u1) == 0 &&
+              strcmp(pg.last_uid, u2) == 0);
+    XMP_CHECK(item_has(&pg.items[0], u1, 100, "bob@x", "v1", s1));
+    XMP_CHECK(item_has(&pg.items[1], u2, 200, "bob@x", "h1", s2));
+    xmp_archive_page_free(&pg);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    bool ex = false;
+    XMP_CHECK(xmp_exists(tx, "alice@x", u1, &ex, &e) == XMP_OK && ex);
+    ex = true;
+    XMP_CHECK(xmp_exists(tx, "alice@x", u2, &ex, &e) == XMP_OK && !ex);
+    XMP_CHECK(xmp_exists(tx, "only@x", uh, &ex, &e) == XMP_OK && ex);
+    xmp_archive_bounds bd;
+    bool has = false;
+    XMP_CHECK(xmp_bounds(tx, "alice@x", &bd, &has, &e) == XMP_OK);
+    XMP_CHECK(has && strcmp(bd.first_uid, u1) == 0 && bd.first_ts == 100 &&
+              strcmp(bd.last_uid, u1) == 0 && bd.last_ts == 100);
+    xmp_archive_query q;
+    xmp_archive_page pg2;
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    memset(&pg2, 0xAB, sizeof(pg2));
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg2, &e) == XMP_OK);
+    XMP_CHECK(pg2.count == 1 && pg2.complete && pg2.has_items);
+    XMP_CHECK(page_has(&pg2, 0, u1, 100, "bob@x"));
+    xmp_archive_page_free(&pg2);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_write(p);
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_offline_take(tx, "alice@x", 10, 1024, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 0 && pg.complete && !pg.has_items);
+    xmp_archive_page_free(&pg);
+
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_offline_take(tx, "only@x", 10, 1024, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 1 && pg.complete && pg.has_items);
+    XMP_CHECK(strcmp(pg.first_uid, uh) == 0 &&
+              strcmp(pg.last_uid, uh) == 0);
+    XMP_CHECK(item_has(&pg.items[0], uh, 300, "bob@x", "only", sh));
+    xmp_archive_page_free(&pg);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    ex = true;
+    XMP_CHECK(xmp_exists(tx, "only@x", uh, &ex, &e) == XMP_OK && !ex);
+    has = true;
+    XMP_CHECK(xmp_bounds(tx, "only@x", &bd, &has, &e) == XMP_OK);
+    XMP_CHECK(!has && bd.first_uid[0] == '\0' && bd.last_uid[0] == '\0' &&
+              bd.first_ts == 0 && bd.last_ts == 0);
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    memset(&pg2, 0xAB, sizeof(pg2));
+    XMP_CHECK(xmp_page(tx, "only@x", &q, &pg2, &e) == XMP_OK);
+    XMP_CHECK(pg2.count == 0 && pg2.complete && !pg2.has_items);
+    xmp_archive_page_free(&pg2);
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
+static int test_hidden_redacted_skip_deletes(const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    char u1[XMP_UID_BUF], u2[XMP_UID_BUF];
+    static const char *const s2 = "<message id='keep'/>";
+
+    XMP_CHECK(xmp_test_open(b, "hidden-redacted-skip", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    XMP_CHECK(append_flags(tx, "alice@x", u1, 3000, "bob@x", 100, true, true,
+                           "<message id='secret'/>", "secret") == 0);
+    XMP_CHECK(append_flagged(tx, "alice@x", u2, 3001, "bob@x", 200, true,
+                             s2, "keep") == 0);
+    bool redacted = false;
+    XMP_CHECK(xmp_redact(tx, "alice@x", u1, &redacted, &e) == XMP_OK);
+    XMP_CHECK(redacted);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_write(p);
+    xmp_archive_page pg;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_offline_take(tx, "alice@x", 10, 1024, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 1 && pg.complete && pg.has_items);
+    XMP_CHECK(strcmp(pg.first_uid, u2) == 0 &&
+              strcmp(pg.last_uid, u2) == 0);
+    XMP_CHECK(item_has(&pg.items[0], u2, 200, "bob@x", "keep", s2));
+    xmp_archive_page_free(&pg);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    bool ex = true;
+    XMP_CHECK(xmp_exists(tx, "alice@x", u1, &ex, &e) == XMP_OK && !ex);
+    ex = false;
+    XMP_CHECK(xmp_exists(tx, "alice@x", u2, &ex, &e) == XMP_OK && ex);
+    xmp_archive_query q;
+    xmp_archive_page pg2;
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    memset(&pg2, 0xAB, sizeof(pg2));
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg2, &e) == XMP_OK);
+    XMP_CHECK(pg2.count == 1 && pg2.complete && pg2.has_items);
+    XMP_CHECK(page_has(&pg2, 0, u2, 200, "bob@x"));
+    xmp_archive_page_free(&pg2);
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
+static int test_hidden_duplicate_uid_keeps_existing_flags(
+    const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    char u_vis[XMP_UID_BUF], u_hid[XMP_UID_BUF];
+    static const char *const s_orig = "<message id='orig'/>";
+    static const char *const s_hid = "<message id='hidden-orig'/>";
+    xmp_test_uid(u_vis, 3100);
+    xmp_test_uid(u_hid, 3101);
+
+    XMP_CHECK(xmp_test_open(b, "hidden-duplicate-uid", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    xmp_new_message orig =
+        xmp_test_msg("bob@x", 100, s_orig, "orig");
+    orig.offline = true;
+    orig.hidden = false;
+    xmp_append_result r;
+    XMP_CHECK(xmp_append(tx, "alice@x", u_vis, &orig, &r, &e) == XMP_OK);
+    XMP_CHECK(r.stored == true && r.ts == 100);
+    xmp_new_message dup =
+        xmp_test_msg("bob@x", 200, "<message id='dup'/>", "dup");
+    dup.offline = true;
+    dup.hidden = true;
+    r.stored = true;
+    r.ts = 0;
+    XMP_CHECK(xmp_append(tx, "alice@x", u_vis, &dup, &r, &e) == XMP_OK);
+    XMP_CHECK(r.stored == false && r.ts == 100);
+
+    xmp_new_message hid =
+        xmp_test_msg("bob@x", 300, s_hid, "hid");
+    hid.offline = true;
+    hid.hidden = true;
+    XMP_CHECK(xmp_append(tx, "rev@x", u_hid, &hid, &r, &e) == XMP_OK);
+    XMP_CHECK(r.stored == true && r.ts == 300);
+    xmp_new_message vis_dup =
+        xmp_test_msg("bob@x", 400, "<message id='vis-dup'/>", "vis-dup");
+    vis_dup.offline = true;
+    vis_dup.hidden = false;
+    r.stored = true;
+    r.ts = 0;
+    XMP_CHECK(xmp_append(tx, "rev@x", u_hid, &vis_dup, &r, &e) == XMP_OK);
+    XMP_CHECK(r.stored == false && r.ts == 300);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_write(p);
+    xmp_archive_page pg;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_offline_take(tx, "alice@x", 10, 1024, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 1 && pg.complete && pg.has_items);
+    XMP_CHECK(strcmp(pg.first_uid, u_vis) == 0 &&
+              strcmp(pg.last_uid, u_vis) == 0);
+    XMP_CHECK(item_has(&pg.items[0], u_vis, 100, "bob@x", "orig", s_orig));
+    xmp_archive_page_free(&pg);
+
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_offline_take(tx, "rev@x", 10, 1024, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 1 && pg.complete && pg.has_items);
+    XMP_CHECK(strcmp(pg.first_uid, u_hid) == 0 &&
+              strcmp(pg.last_uid, u_hid) == 0);
+    XMP_CHECK(item_has(&pg.items[0], u_hid, 300, "bob@x", "hid", s_hid));
+    xmp_archive_page_free(&pg);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    bool ex = false;
+    XMP_CHECK(xmp_exists(tx, "alice@x", u_vis, &ex, &e) == XMP_OK && ex);
+    ex = true;
+    XMP_CHECK(xmp_exists(tx, "rev@x", u_hid, &ex, &e) == XMP_OK && !ex);
+    xmp_archive_bounds bd;
+    bool has = false;
+    XMP_CHECK(xmp_bounds(tx, "alice@x", &bd, &has, &e) == XMP_OK);
+    XMP_CHECK(has && strcmp(bd.first_uid, u_vis) == 0 &&
+              bd.first_ts == 100 && strcmp(bd.last_uid, u_vis) == 0 &&
+              bd.last_ts == 100);
+    xmp_archive_query q;
+    xmp_archive_page pg2;
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    memset(&pg2, 0xAB, sizeof(pg2));
+    XMP_CHECK(xmp_page(tx, "alice@x", &q, &pg2, &e) == XMP_OK);
+    XMP_CHECK(pg2.count == 1 && pg2.complete && pg2.has_items);
+    XMP_CHECK(page_has(&pg2, 0, u_vis, 100, "bob@x"));
+    xmp_archive_page_free(&pg2);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_write(p);
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_offline_take(tx, "alice@x", 10, 1024, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 0 && pg.complete && !pg.has_items);
+    xmp_archive_page_free(&pg);
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
+static int test_hidden_ordinary_admin_ops(const xmp_test_backend *b)
+{
+    xmp_test_db db;
+    xmp_persistence *p = NULL;
+    xmp_error e;
+    char h1[XMP_UID_BUF], h2[XMP_UID_BUF], v[XMP_UID_BUF];
+    static const char *const sv = "<message id='v'/>";
+
+    XMP_CHECK(xmp_test_open(b, "hidden-admin-ops", &db, &p) == XMP_OK);
+    xmp_txn *tx = xmp_test_write(p);
+    XMP_CHECK(append_flags(tx, "adm@x", h1, 3200, "bob@x", 100, true, true,
+                           "<message id='h1'/>", "h1") == 0);
+    XMP_CHECK(append_flagged(tx, "adm@x", v, 3201, "bob@x", 200, false,
+                             sv, "v") == 0);
+    XMP_CHECK(append_flags(tx, "adm@x", h2, 3202, "bob@x", 400, true, true,
+                           "<message id='h2'/>", "h2") == 0);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    bool ex = false;
+    XMP_CHECK(xmp_exists(tx, "adm@x", h1, &ex, &e) == XMP_OK && ex);
+    XMP_CHECK(xmp_exists(tx, "adm@x", h2, &ex, &e) == XMP_OK && ex);
+    xmp_archive_query q;
+    xmp_archive_page pg;
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    XMP_CHECK(xmp_page(tx, "adm@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 1 && pg.complete && pg.has_items);
+    XMP_CHECK(page_has(&pg, 0, v, 200, "bob@x"));
+    xmp_archive_page_free(&pg);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_write(p);
+    bool redacted = false;
+    XMP_CHECK(xmp_redact(tx, "adm@x", h1, &redacted, &e) == XMP_OK);
+    XMP_CHECK(redacted);
+    int64_t deleted = -1;
+    XMP_CHECK(xmp_trim(tx, "adm@x", 350, &deleted, &e) == XMP_OK);
+    XMP_CHECK(deleted == 2);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    ex = true;
+    XMP_CHECK(xmp_exists(tx, "adm@x", h1, &ex, &e) == XMP_OK && !ex);
+    XMP_CHECK(xmp_exists(tx, "adm@x", v, &ex, &e) == XMP_OK && !ex);
+    ex = false;
+    XMP_CHECK(xmp_exists(tx, "adm@x", h2, &ex, &e) == XMP_OK && ex);
+    xmp_archive_bounds bd;
+    bool has = true;
+    XMP_CHECK(xmp_bounds(tx, "adm@x", &bd, &has, &e) == XMP_OK);
+    XMP_CHECK(!has && bd.first_uid[0] == '\0' && bd.last_uid[0] == '\0' &&
+              bd.first_ts == 0 && bd.last_ts == 0);
+    memset(&q, 0, sizeof(q));
+    q.limit = 10;
+    memset(&pg, 0xAB, sizeof(pg));
+    XMP_CHECK(xmp_page(tx, "adm@x", &q, &pg, &e) == XMP_OK);
+    XMP_CHECK(pg.count == 0 && pg.complete && !pg.has_items);
+    xmp_archive_page_free(&pg);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_write(p);
+    deleted = -1;
+    XMP_CHECK(xmp_purge_archive(tx, "adm@x", &deleted, &e) == XMP_OK);
+    XMP_CHECK(deleted == 1);
+    xmp_test_commit(tx);
+
+    tx = xmp_test_read(p);
+    ex = true;
+    XMP_CHECK(xmp_exists(tx, "adm@x", h2, &ex, &e) == XMP_OK && !ex);
+    has = true;
+    XMP_CHECK(xmp_bounds(tx, "adm@x", &bd, &has, &e) == XMP_OK);
+    XMP_CHECK(!has && bd.first_uid[0] == '\0' && bd.last_uid[0] == '\0' &&
+              bd.first_ts == 0 && bd.last_ts == 0);
+    xmp_test_commit(tx);
+    XMP_CHECK(xmp_test_close(p, &db) == XMP_OK);
+    return 0;
+}
+
 int xmp_contract_archive(const xmp_test_backend *b)
 {
     if (!b || !b->open) {
@@ -2639,6 +3101,12 @@ int xmp_contract_archive(const xmp_test_backend *b)
     failures += test_offline_take_skips_redacted(b) != 0;
     failures += test_offline_take_duplicate_append_keeps_flag(b) != 0;
     failures += test_offline_take_invalid_arguments(b) != 0;
+    failures += test_hidden_requires_offline(b) != 0;
+    failures += test_hidden_rows_invisible_to_mam(b) != 0;
+    failures += test_hidden_offline_take_delivers_and_deletes(b) != 0;
+    failures += test_hidden_redacted_skip_deletes(b) != 0;
+    failures += test_hidden_duplicate_uid_keeps_existing_flags(b) != 0;
+    failures += test_hidden_ordinary_admin_ops(b) != 0;
     if (failures != 0) {
         fprintf(stderr, "%s: %d archive contract test(s) failed\n",
                 b->name ? b->name : "backend", failures);

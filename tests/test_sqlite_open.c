@@ -968,6 +968,8 @@ static int test_upgrade_v3_offline_flag(void)
     return 0;
 }
 
+static int raw_read_hidden(sqlite3 *db, const char *uid, int *value);
+
 static int test_upgrade_v2_offline_flag(void)
 {
     static const char pre_uid[] =
@@ -1022,13 +1024,18 @@ static int test_upgrade_v2_offline_flag(void)
 
     int version = 0;
     int offline = -1;
+    int hidden = -1;
     XMP_CHECK(sqlite3_open_v2(db.path, &raw, SQLITE_OPEN_READONLY, NULL) ==
               SQLITE_OK);
     XMP_CHECK(raw_pragma_int(raw, "PRAGMA user_version;", &version) == 0 &&
               version == 5);
     XMP_CHECK(raw_read_offline(raw, pre_uid, &offline) == 0 && offline == 0);
     XMP_CHECK(raw_read_offline(raw, uid_a, &offline) == 0 && offline == 1);
+    XMP_CHECK(raw_read_hidden(raw, pre_uid, &hidden) == 0 && hidden == 0);
+    XMP_CHECK(raw_read_hidden(raw, uid_a, &hidden) == 0 && hidden == 0);
     XMP_CHECK(raw_has_column(raw, "messages", "offline"));
+    XMP_CHECK(raw_has_column(raw, "messages", "hidden"));
+    XMP_CHECK(raw_column_default_is(raw, "messages", "hidden", "0"));
     XMP_CHECK(raw_has_named_object(raw, "index", "ix_messages_offline"));
     XMP_CHECK(raw_has_named_object(raw, "table", "roster_items"));
     XMP_CHECK(raw_has_named_object(raw, "table", "roster_groups"));
@@ -1170,6 +1177,7 @@ static int test_upgrade_v4_to_v5(void)
     XMP_CHECK(raw_has_named_object(raw, "table", "mam_prefs"));
     XMP_CHECK(raw_has_named_object(raw, "table", "mam_pref_jids"));
     XMP_CHECK(raw_has_column(raw, "messages", "hidden"));
+    XMP_CHECK(raw_column_default_is(raw, "messages", "hidden", "0"));
     sqlite3_close(raw);
 
     xmp_test_db_cleanup(&db);

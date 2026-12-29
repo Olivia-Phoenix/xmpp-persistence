@@ -61,15 +61,17 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   the page maximum (1000). It selects rows with `offline = 1` for `archive` in
   `seq` order, claiming at most `max_items` and at most `max_bytes` of stored
   stanza bytes, always returning the first returnable row even when it alone
-  exceeds `max_bytes`; pending rows with no stanza (redacted) are cleared and
-  skipped without counting; claimed rows have `offline` cleared after the
-  SELECT statement is reset, inside the caller's transaction (at-most-once
+  exceeds `max_bytes`; non-hidden pending rows with no stanza (redacted) are
+  cleared and skipped without counting, while hidden ones are skipped and
+  deleted; non-hidden claimed rows have `offline` cleared after the SELECT
+  statement is reset, inside the caller's transaction (at-most-once
   delivery). `out` has the `xmp_archive_page` shape (`uid`, `ts`, `with_jid`,
   `body`, stanza copy); `complete` is true iff no pending row remains for the
   archive after the call (empty queue/missing archive -> empty, `complete =
   true`); `has_items`/`first_uid`/`last_uid` describe the returned items; on
-  error `out` is zeroed and the caller rolls back. Offline rows are ordinary
-  rows for `xmp_page`/`xmp_bounds`/`xmp_redact`/`xmp_trim`. Schema
+  error `out` is zeroed and the caller rolls back. Non-hidden offline rows are
+  ordinary rows for `xmp_page`/`xmp_bounds`/`xmp_redact`/`xmp_trim` (hidden
+  rows are excluded from page/bounds; see the hidden-row bullet below). Schema
   `0004_offline.sql` adds `messages.offline INTEGER NOT NULL DEFAULT 0` and
   partial index `ix_messages_offline (archive, seq) WHERE offline = 1`.
   Existing rows upgrade with `offline = 0`; `tests/test_sqlite_open.c` has a
@@ -102,6 +104,25 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   `messages.hidden` default 0, a v4→v5 upgrade preserving rows/settings
   (`test_upgrade_v4_to_v5`), and the earlier upgrade tests now expecting
   version 5.
+- **Hidden offline rows (schema v5):** `xmp_new_message` gains a trailing
+  `bool hidden` after `offline`. `hidden = true` with `offline = false` is
+  `XMP_INVALID_ARGUMENT` (nothing stored); `xmp_append` stores `hidden = 1`
+  only for a pending offline row, and a duplicate uid leaves the existing
+  row's `hidden`/`offline` flags untouched. `xmp_page` (unfiltered ASC/DESC and
+  the dynamic filtered/kinds/RSM SQL) and `xmp_bounds` ignore `hidden = 1`
+  rows: they never count toward `complete`, `first`/`last`, or bounds, and an
+  archive with only hidden rows has no bounds and returns an empty complete
+  page. `xmp_offline_take` still scans and returns hidden pending rows in
+  `seq` order; after the scan statement is reset, every claimed and skipped
+  uid runs `DELETE FROM messages WHERE uid = ?1 AND hidden = 1`
+  (`stmt_offline_delete_hidden`) and then `UPDATE messages SET offline = 0
+  WHERE uid = ?1 AND hidden = 0` (`stmt_offline_clear`), so hidden rows are
+  deleted after delivery and non-hidden rows keep the offline clear.
+  `complete` and `SQL_OFFLINE_MORE` still count remaining hidden and
+  non-hidden pending rows. `xmp_exists`, `xmp_redact`, `xmp_trim`,
+  `xmp_purge_archive` and `xmp_archive_page_free` treat hidden rows as
+  ordinary rows (lookup/redact/trim/purge by uid/archive unchanged; not
+  wire-visible).
 - **Platform shim:** local `src/xmp_platform.c`/`.h` were removed; `xp_mutex` is
   used in `src/sqlite/xmp_sqlite_internal.h`/`xmp_sqlite.c`. `test_sqlite_open`,
   `test_alt_contract`, and `test_internal` link `xmpp_platform` explicitly (they

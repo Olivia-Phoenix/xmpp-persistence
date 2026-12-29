@@ -49,6 +49,7 @@ typedef struct {
     sqlite3_stmt *stmt_delete_archive;
     sqlite3_stmt *stmt_offline_next;
     sqlite3_stmt *stmt_offline_clear;
+    sqlite3_stmt *stmt_offline_delete_hidden;
     sqlite3_stmt *stmt_offline_more;
 
     sqlite3_stmt *stmt_room_insert;

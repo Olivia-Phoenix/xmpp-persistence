@@ -195,15 +195,22 @@ process lock alive until it is committed or rolled back; the transaction remains
 usable after the handle is closed.
 
 `xmp_new_message.offline` marks a row as pending offline delivery for its
-archive. `xmp_offline_take(tx, archive, max_items, max_bytes, out, err)` claims
-pending rows of one archive in `seq` order inside a write transaction, clears
-their `offline` flag before returning, and reports `complete` true iff no
-pending row remains for the archive. `max_items` is clamped to `XMP_MAX_PAGE`
-(1000); stanza-less (redacted) pending rows are cleared and skipped without
-counting; the first returnable row is returned even when it alone exceeds
-`max_bytes`. Claimed rows remain ordinary archive rows for
-`xmp_page`/`xmp_bounds`/`xmp_redact`/`xmp_trim`; claim-then-emit is at-most-once,
-so callers commit a claimed batch before emitting it.
+archive. `xmp_new_message.hidden` may be set only together with `offline`
+(`hidden = true` with `offline = false` is `XMP_INVALID_ARGUMENT`): a hidden
+row is invisible to `xmp_page` and `xmp_bounds` (including `complete` and
+archive metadata bounds), is still delivered once by `xmp_offline_take`, and is
+deleted when that take claims or skips it. `xmp_offline_take(tx, archive,
+max_items, max_bytes, out, err)` claims pending rows of one archive in `seq`
+order inside a write transaction, clears `offline` on non-hidden rows (and
+deletes hidden rows) before returning, and reports `complete` true iff no
+pending row (hidden or not) remains for the archive. `max_items` is clamped to
+`XMP_MAX_PAGE` (1000); stanza-less (redacted) pending rows are skipped without
+counting (non-hidden rows are cleared, hidden rows are deleted); the first
+returnable row is returned even when it alone exceeds `max_bytes`. Claimed
+non-hidden rows remain ordinary archive rows for
+`xmp_page`/`xmp_bounds`/`xmp_redact`/`xmp_trim`; hidden rows stay ordinary for
+`xmp_exists`/`xmp_redact`/`xmp_trim`/`xmp_purge_archive`; claim-then-emit is
+at-most-once, so callers commit a claimed batch before emitting it.
 
 Per-owner MAM preferences live in `xmp_mam_prefs` (`default_pref` is
 `XMP_MAM_DEFAULT_ALWAYS`, `XMP_MAM_DEFAULT_NEVER` or `XMP_MAM_DEFAULT_ROSTER`;
@@ -294,12 +301,20 @@ Opening a path with `xmp_sqlite_open`:
   non-empty archive and `max_items >= 1`, `max_bytes >= 1`, clamps `max_items`
   to `XMP_MAX_PAGE` (1000), and returns the `xmp_archive_page` shape; a
   duplicate-uid append returns `stored = false` and leaves the existing row's
-  `offline` flag untouched.
+  `offline` and `hidden` flags untouched.
 - **Offline pending rows:** `xmp_new_message.offline = true` stores a row that
-  `xmp_offline_take` can claim for its archive. Offline rows are ordinary rows
-  for every other operation (`xmp_page`, `xmp_bounds`, `xmp_redact`, `xmp_trim`,
-  `xmp_purge_archive`); redaction clears `stanza`/`body` but not `offline`, so a
-  later take clears and skips the row.
+  `xmp_offline_take` can claim for its archive. Non-hidden offline rows are
+  ordinary rows for every other operation (`xmp_page`, `xmp_bounds`,
+  `xmp_redact`, `xmp_trim`, `xmp_purge_archive`); redaction clears
+  `stanza`/`body` but not `offline`, so a later take clears and skips the row.
+- **Hidden offline rows:** `xmp_new_message.hidden = true` is valid only with
+  `offline = true` and marks a pending row to be delivered once and then
+  deleted. Hidden rows are excluded from `xmp_page` (unfiltered and dynamic
+  queries, forward and backward) and `xmp_bounds`, so an archive with only
+  hidden rows has no bounds and returns an empty `complete` page. `xmp_offline_take`
+  still delivers them in `seq` order and deletes them after the scan; `complete`
+  counts remaining hidden pending rows. Hidden rows remain ordinary for
+  `xmp_exists`, `xmp_redact`, `xmp_trim` and `xmp_purge_archive`.
 - **MAM preferences:** `mam_prefs` is keyed by `owner` (`default_pref` one of
   `always`/`never`/`roster`) and `mam_pref_jids` is keyed by `(owner, list,
   jid)` with `list` one of `always`/`never` and a cascading foreign key to
@@ -308,7 +323,9 @@ Opening a path with `xmp_sqlite_open`:
   is write-transaction only and atomically replaces the owner's default and both
   lists (old JIDs are removed, duplicate inputs collapse, and an input with the
   same JID in both lists is accepted by the store). `messages.hidden` is added
-  by schema v5 with default `0` for every existing row.
+  by schema v5 with default `0` for every existing row; `hidden = 1` is stored
+  only for pending offline rows (`xmp_new_message.hidden` requires `offline`)
+  and hides them from pages and bounds until `xmp_offline_take` deletes them.
 - **Filter ids:** `xmp_page` accepts at most `XMP_MAX_PAGE` (1000) `filter_ids`
   entries; larger queries return `XMP_INVALID_ARGUMENT`.
 - **Room configuration:** `xmp_room_set_config` and `xmp_room_configure` accept

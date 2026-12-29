@@ -77,6 +77,9 @@ typedef struct {
     const xmp_mirror_ref *mirror_of;
     /* true stores the row as a pending offline message for `archive`. */
     bool offline;
+    /* true stores a pending offline row hidden from page/bounds that
+     * offline_take delivers once and then deletes; requires offline == true. */
+    bool hidden;
 } xmp_new_message;
 
 typedef struct {
@@ -279,17 +282,20 @@ xmp_status xmp_append(xmp_txn *tx, const char *archive, const char *uid,
                       const xmp_new_message *entry, xmp_append_result *out,
                       xmp_error *err);
 /* In a write transaction, claims pending offline messages of archive in
- * archive (seq) order: selects rows with offline = 1, at most max_items and
- * at most max_bytes of stored stanza bytes, always including the first
- * returnable pending row when one exists (so a single row larger than
- * max_bytes is still returned), clears offline on the rows it claims, and
- * returns them in out (same shape as xmp_page: uid, ts, with_jid, body,
- * stanza copy). A pending row with no stanza (redacted) is cleared and
- * skipped, not counted or returned; the first-returnable-row guarantee means
- * a take never returns an empty page with complete = false. out->complete is
- * true iff no pending row remains for archive after the call; out->has_items
- * and first_uid/last_uid describe the returned items (empty, complete = true
- * when the queue is empty).
+ * archive (seq) order: selects rows with offline = 1 (hidden or not), at most
+ * max_items and at most max_bytes of stored stanza bytes, always including the
+ * first returnable pending row when one exists (so a single row larger than
+ * max_bytes is still returned), clears offline on non-hidden claimed rows,
+ * deletes hidden claimed rows, and returns them in out (same shape as
+ * xmp_page: uid, ts, with_jid, body, stanza copy). A pending row with no
+ * stanza (redacted) is skipped, not counted or returned: non-hidden rows are
+ * cleared and hidden rows are deleted; the first-returnable-row guarantee
+ * means a take never returns an empty page with complete = false.
+ * out->complete is true iff no pending row (hidden or not) remains for archive
+ * after the call; out->has_items and first_uid/last_uid describe the returned
+ * items (empty, complete = true when the queue is empty). Hidden rows are
+ * ignored by xmp_page and xmp_bounds but remain ordinary rows for xmp_exists,
+ * xmp_redact, xmp_trim and xmp_purge_archive.
  * max_items must be >= 1 (clamped to the page maximum); max_bytes must be
  * >= 1. Requires a write transaction (XMP_INVALID_ARGUMENT on a read tx or
  * invalid arguments). On error out is zeroed and the transaction is left for
