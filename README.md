@@ -316,4 +316,4 @@ Opening a path with `xmp_sqlite_open`:
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT + NO CLAUDE License (MITNC-1.0). See [LICENSE](LICENSE).
