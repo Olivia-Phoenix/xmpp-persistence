@@ -13,11 +13,15 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
 - **Presets:** `linux-debug`, `linux-release`, `linux-asan`, `linux-tsan` and
   `win-debug`, all with `XMP_WARNINGS_AS_ERRORS=ON`. From the repo: `cmake --preset <p>`,
   `cmake --build --preset <p>`, `ctest --preset <p> --output-on-failure`
-  (7 tests); or run `../xmpp-build/scripts/run-tests.sh` / `run-tests.ps1`.
+  (8 tests); or run `../xmpp-build/scripts/run-tests.sh` / `run-tests.ps1`.
   Keep `cmake_minimum_required(VERSION 3.16)`; helper paths use `$<TARGET_FILE:...>`
-  compile definitions so single- and multi-config generators both work.
+  compile definitions so single- and multi-config generators both work. The
+  `linux-tsan` test preset sets
+  `TSAN_OPTIONS=suppressions=${sourceDir}/scripts/tsan-suppressions.txt` for the
+  documented SQLite WAL-index TSAN false positives (same list as `xmpp-auth`).
 - **Tests:** `xmp_scaffold`, `xmp_sqlite_open`, `xmp_migrations_header_ascii`,
-  `xmp_contract_sqlite`, `xmp_alt_contract`, `xmp_sqlite_helpers`, `xmp_internal`. Contract tests
+  `xmp_contract_sqlite`, `xmp_alt_contract`, `xmp_sqlite_helpers`, `xmp_internal`,
+  `xmp_concurrency`. Contract tests
   (`tests/contract_*.c`) must stay backend-agnostic: no `sqlite3.h`, no `seq`, and run
   unchanged against both the integer-key and text-order SQLite variants. Contract
   tests (`tests/contract_*.c`) include only public headers; the archive test validates
@@ -26,7 +30,7 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   `xmp_alt_contract`; `tests/contract_archive.c` adds the offline-flag and
   `xmp_offline_take` contract cases (both variants); `tests/contract_prefs.c`
   (`xmp_contract_prefs`) covers the MAM preference store in both variants; the
-  test count stays 7.
+  original seven tests stay 7 (add `xmp_concurrency` as the eighth).
 - **Roster store (schema v3):** public types `xmp_roster_subscription`
   (`XMP_ROSTER_NONE`/`TO`/`FROM`/`BOTH`), `xmp_roster_item` (`jid`, nullable
   `name`, sorted unique `groups`, `subscription`, `ask_subscribe`), `xmp_roster_items`
@@ -144,3 +148,25 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   lose recent commits on power loss/OS crash), `foreign_keys=ON`,
   `busy_timeout=5000`, `user_version=5`. Commit before emit/ack; never hold a
   write txn across network I/O.
+- **Threading contract:** one write transaction at a time on the writer
+  connection: `xmp_write_begin()` holds `impl->mutex` from `BEGIN IMMEDIATE`
+  until `xmp_commit()`/`xmp_rollback()` on the same thread, so concurrent
+  writers block and cached writer statements are never touched concurrently.
+  Each `xmp_read_begin()` leases one read-only `query_only` connection
+  exclusively from the `xs_pool` (`impl->shared`); reader operations prepare
+  per-transaction statements on that leased connection, so concurrent read
+  transactions never share a connection or prepared statement. `xmp_read_begin`,
+  `xmp_commit`, and `xmp_rollback` are safe from multiple threads when each
+  thread uses its own `xmp_txn`; a single `xmp_txn` must never cross threads or
+  be committed/rolled back from another thread. A successful read commit or
+  rollback returns the lease to the pool; a failed read or write commit rolls
+  back, discards a failed reader lease, consumes/frees `tx`, releases the writer
+  mutex if held, and propagates `XMP_UNAVAILABLE`/error in `err` (never returns
+  success after a failed commit). Open transactions keep the backend alive via
+  `impl` refcount after `xmp_close()`; callers must not close a handle
+  concurrently with `xmp_read_begin`/`xmp_write_begin` on that same handle.
+  `tests/test_concurrency.c` (`xmp_concurrency`) runs 4 reader threads
+  (filtered pages, filter-id pages, roster, prefs reads) against one writer
+  committing message/roster/prefs transactions, tracks active read leases to
+  prove uniqueness, checks writer serialization with two writer threads, and
+  covers failed read-commit status propagation and lease discard under TSan/ASan.

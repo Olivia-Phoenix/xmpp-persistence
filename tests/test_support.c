@@ -317,3 +317,154 @@ int xmp_test_run_two_threads(xmp_test_thread_fn a, void *a_arg,
     return (joined_a && joined_b) ? 0 : 1;
 }
 #endif
+
+#ifdef _WIN32
+typedef struct {
+    xmp_test_thread_fn fn;
+    void *arg;
+    HANDLE start;
+} win_group_ctx;
+
+static DWORD WINAPI win_group_entry(LPVOID vp)
+{
+    win_group_ctx *ctx = vp;
+    (void)WaitForSingleObject(ctx->start, INFINITE);
+    ctx->fn(ctx->arg);
+    return 0;
+}
+
+int xmp_test_run_threads(size_t count, xmp_test_thread_fn fn,
+                         void *const *args)
+{
+    if (count == 0 || count > (size_t)MAXIMUM_WAIT_OBJECTS || fn == NULL ||
+        args == NULL) {
+        return 1;
+    }
+    HANDLE start = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (start == NULL) {
+        return 1;
+    }
+    win_group_ctx *ctxs = calloc(count, sizeof(*ctxs));
+    HANDLE *threads = calloc(count, sizeof(*threads));
+    if (ctxs == NULL || threads == NULL) {
+        free(ctxs);
+        free(threads);
+        CloseHandle(start);
+        return 1;
+    }
+    size_t created = 0;
+    for (size_t i = 0; i < count; i++) {
+        ctxs[i].fn = fn;
+        ctxs[i].arg = args[i];
+        ctxs[i].start = start;
+        threads[i] = CreateThread(NULL, 0, win_group_entry, &ctxs[i], 0, NULL);
+        if (threads[i] == NULL) {
+            (void)SetEvent(start);
+            for (size_t j = 0; j < created; j++) {
+                (void)WaitForSingleObject(threads[j], INFINITE);
+                CloseHandle(threads[j]);
+            }
+            free(ctxs);
+            free(threads);
+            CloseHandle(start);
+            return 1;
+        }
+        created++;
+    }
+    (void)SetEvent(start);
+    DWORD wait = WaitForMultipleObjects((DWORD)count, threads, TRUE, INFINITE);
+    for (size_t i = 0; i < count; i++) {
+        CloseHandle(threads[i]);
+    }
+    free(ctxs);
+    free(threads);
+    CloseHandle(start);
+    return wait == WAIT_OBJECT_0 ? 0 : 1;
+}
+#else
+typedef struct {
+    xmp_test_thread_fn fn;
+    void *arg;
+    pthread_mutex_t *mutex;
+    pthread_cond_t *cond;
+    size_t *arrived;
+    size_t target;
+} posix_group_ctx;
+
+static void *posix_group_entry(void *vp)
+{
+    posix_group_ctx *ctx = vp;
+    pthread_mutex_lock(ctx->mutex);
+    (*ctx->arrived)++;
+    pthread_cond_broadcast(ctx->cond);
+    while (*ctx->arrived < ctx->target) {
+        pthread_cond_wait(ctx->cond, ctx->mutex);
+    }
+    pthread_mutex_unlock(ctx->mutex);
+    ctx->fn(ctx->arg);
+    return NULL;
+}
+
+int xmp_test_run_threads(size_t count, xmp_test_thread_fn fn,
+                         void *const *args)
+{
+    if (count == 0 || count > 64 || fn == NULL || args == NULL) {
+        return 1;
+    }
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    if (pthread_mutex_init(&mutex, NULL) != 0) {
+        return 1;
+    }
+    if (pthread_cond_init(&cond, NULL) != 0) {
+        pthread_mutex_destroy(&mutex);
+        return 1;
+    }
+    posix_group_ctx *ctxs = calloc(count, sizeof(*ctxs));
+    pthread_t *threads = calloc(count, sizeof(*threads));
+    if (ctxs == NULL || threads == NULL) {
+        free(ctxs);
+        free(threads);
+        pthread_cond_destroy(&cond);
+        pthread_mutex_destroy(&mutex);
+        return 1;
+    }
+    size_t arrived = 0;
+    size_t created = 0;
+    for (size_t i = 0; i < count; i++) {
+        ctxs[i].fn = fn;
+        ctxs[i].arg = args[i];
+        ctxs[i].mutex = &mutex;
+        ctxs[i].cond = &cond;
+        ctxs[i].arrived = &arrived;
+        ctxs[i].target = count;
+        if (pthread_create(&threads[i], NULL, posix_group_entry, &ctxs[i]) !=
+            0) {
+            pthread_mutex_lock(&mutex);
+            arrived = count;
+            pthread_cond_broadcast(&cond);
+            pthread_mutex_unlock(&mutex);
+            for (size_t j = 0; j < created; j++) {
+                (void)pthread_join(threads[j], NULL);
+            }
+            free(ctxs);
+            free(threads);
+            pthread_cond_destroy(&cond);
+            pthread_mutex_destroy(&mutex);
+            return 1;
+        }
+        created++;
+    }
+    int ok = 1;
+    for (size_t i = 0; i < count; i++) {
+        if (pthread_join(threads[i], NULL) != 0) {
+            ok = 0;
+        }
+    }
+    free(ctxs);
+    free(threads);
+    pthread_cond_destroy(&cond);
+    pthread_mutex_destroy(&mutex);
+    return ok ? 0 : 1;
+}
+#endif

@@ -188,4 +188,18 @@ if(XMP_BUILD_TESTS)
         target_link_libraries(test_internal PRIVATE Threads::Threads)
     endif()
     add_test(NAME xmp_internal COMMAND test_internal)
+
+    add_executable(test_concurrency tests/test_concurrency.c
+        tests/test_support.c)
+    target_link_libraries(test_concurrency PRIVATE
+        xmpp_persistence xmpp_sqlite xmpp_platform)
+    target_include_directories(test_concurrency PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_concurrency PRIVATE
+        XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+    if(NOT WIN32)
+        target_link_libraries(test_concurrency PRIVATE Threads::Threads)
+    endif()
+    add_test(NAME xmp_concurrency COMMAND test_concurrency)
 endif()

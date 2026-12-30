@@ -71,4 +71,9 @@ typedef void (*xmp_test_thread_fn)(void *arg);
 int xmp_test_run_two_threads(xmp_test_thread_fn a, void *a_arg,
                              xmp_test_thread_fn b, void *b_arg);
 
+/* Start count threads all running fn(arg[i]) at a shared barrier and join
+ * all. Returns 0 only if every thread was created and joined. */
+int xmp_test_run_threads(size_t count, xmp_test_thread_fn fn,
+                         void *const *args);
+
 #endif

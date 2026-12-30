@@ -923,6 +923,7 @@ static xmp_status sqlite_commit(xmp_txn *tx, xmp_error *err)
         } else {
             (void)sqlite3_exec(state->db, "ROLLBACK;", NULL, NULL, NULL);
             xs_reader_discard(impl->shared, state->db);
+            status = xmp_sqlite_map_rc(err, rc);
         }
     }
     free(state);
