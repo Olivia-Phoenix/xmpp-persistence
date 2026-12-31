@@ -8,12 +8,14 @@ roster/pending-subscription store, implementing
 connection/statement helpers come from sibling `xmpp-sqlite` (`XMPP_SQLITE_DIR`,
 default `../xmpp-sqlite`), linked PRIVATE; no vendored copy here and no system SQLite
 dependency. `xp_mutex` comes from sibling `xmpp-platform` (`XMPP_PLATFORM_DIR`,
-default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
+default `../xmpp-platform`, linked PRIVATE). `rq_arena`/`rq_ring` come from sibling
+`regionq` (`XMPP_REGIONQ_DIR`, default `../regionq`, `RQ_BUILD_TESTS OFF`, linked
+PRIVATE; no regionq type in headers). Local-only repo, no remote.
 
 - **Presets:** `linux-debug`, `linux-release`, `linux-asan`, `linux-tsan` and
   `win-debug`, all with `XMP_WARNINGS_AS_ERRORS=ON`. From the repo: `cmake --preset <p>`,
-  `cmake --build --preset <p>`, `ctest --preset <p> --output-on-failure`
-  (8 tests); or run `../xmpp-build/scripts/run-tests.sh` / `run-tests.ps1`.
+  `cmake --build --preset <p>`, `ctest --preset <p> --timeout 60 --output-on-failure`
+  (9 tests); or run `../xmpp-build/scripts/run-tests.sh` / `run-tests.ps1`.
   Keep `cmake_minimum_required(VERSION 3.16)`; helper paths use `$<TARGET_FILE:...>`
   compile definitions so single- and multi-config generators both work. The
   `linux-tsan` test preset sets
@@ -21,7 +23,7 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   documented SQLite WAL-index TSAN false positives (same list as `xmpp-auth`).
 - **Tests:** `xmp_scaffold`, `xmp_sqlite_open`, `xmp_migrations_header_ascii`,
   `xmp_contract_sqlite`, `xmp_alt_contract`, `xmp_sqlite_helpers`, `xmp_internal`,
-  `xmp_concurrency`. Contract tests
+  `xmp_concurrency`, `xmp_async` (async DB service; `tests/test_async.c`). Contract tests
   (`tests/contract_*.c`) must stay backend-agnostic: no `sqlite3.h`, no `seq`, and run
   unchanged against both the integer-key and text-order SQLite variants. Contract
   tests (`tests/contract_*.c`) include only public headers; the archive test validates
@@ -132,8 +134,41 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   used in `src/sqlite/xmp_sqlite_internal.h`/`xmp_sqlite.c`. `test_sqlite_open`,
   `test_alt_contract`, and `test_internal` link `xmpp_platform` explicitly (they
   include `sqlite/xmp_sqlite_internal.h`).
+- **Async DB service (advanced API):** `include/xmpp_persistence_async.h` +
+  `src/xmp_async.c` add an optional service over a borrowed open handle. One
+  dedicated writer thread is the only thread calling
+  `xmp_write_begin`/`commit`/`rollback` in service mode; `reader_threads`
+  reader threads each run `xmp_read_begin`/commit/rollback per request using
+  leased pool connections. Requests are request arenas (token, consumer id, op,
+  copied payload) sent over plain SPSC `rq_ring` pairs: one request ring per
+  (consumer, executor) and one completion ring per (consumer, executor), where
+  executor 0 is the writer and 1..N are readers. Writes are FIFO per consumer;
+  reads dispatch round-robin and may complete out of order. Completions are
+  owned response arenas carrying status, `xmp_error` (code/kind/id), executor
+  and payload bounded by the submitter's `response_cap`
+  (`XMP_ASYNC_MAX_RESPONSE_CAP`, `XMP_ASYNC_MAX_REQUEST_PAYLOAD`);
+  callback writers use `xmp_async_response_*` helpers only. Callback returns
+  `XMP_OK` then commit must succeed before an OK completion is posted; other
+  returns roll back, and begin/commit/read-lease failures propagate in status/
+  error (`err.code` normalized to the status if unset). Per-(consumer, executor)
+  outstanding window is min(request, completion ring caps), so completion rings
+  cannot overflow; full window/ring -> `XMP_UNAVAILABLE`. Optional consumer wake
+  callback runs under the service registry lock after posting (fast,
+  thread-safe, no service calls). Shutdown stops submits (`XMP_WRONG_STATE`),
+  lets claimed in-flight requests finish/commit or rollback, posts
+  `XMP_UNAVAILABLE` cancellation completions for queued requests, joins threads
+  and is idempotent; remaining completions stay pollable/releasable. Order:
+  shutdown -> drain/release completions -> consumer_destroy ->
+  service_destroy (destroy also cleans still-attached consumers). Consumer
+  destroy frees its unconsumed completions/queued requests and late completions
+  for it are dropped. `tests/test_async.c` covers round trips, per-consumer
+  writer FIFO, concurrent readers with exclusive-lease proof, error/rollback/
+  commit-failure mapping, response-capacity/OOM/full-window rejection, multiple
+  consumers/wakes, shutdown with in-flight+queued requests, destroy ordering and
+  concurrent stress (ASan/TSan clean).
 - **Boundaries:** callers include only `include/xmpp_persistence.h` /
-  `xmpp_persistence_sqlite.h`; `sqlite3.h` comes from
+  `xmpp_persistence_sqlite.h` (and the additive advanced
+  `xmpp_persistence_async.h` for the async service); `sqlite3.h` comes from
   `xmpp-sqlite/third_party/sqlite/` and is used only under `src/sqlite/` and
   SQLite-specific tests. `seq` is internal ordering only. `room_get_config` is an
   intentional API extension beyond spec §4.3.
@@ -170,3 +205,9 @@ default `../xmpp-platform`, linked PRIVATE). Local-only repo, no remote.
   committing message/roster/prefs transactions, tracks active read leases to
   prove uniqueness, checks writer serialization with two writer threads, and
   covers failed read-commit status propagation and lease discard under TSan/ASan.
+  The async DB service (`xmp_async`) relies on this contract: only its writer
+  thread touches the writer transaction path; readers lease exclusive
+  connections per read transaction; no transaction/connection crosses threads.
+  Callers using the service must not start write transactions on the borrowed
+  handle from other threads, and must keep the handle open until after
+  `xmp_async_service_destroy()`.

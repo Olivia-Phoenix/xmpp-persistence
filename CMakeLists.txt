@@ -44,6 +44,13 @@ if(NOT TARGET xmpp_platform)
     add_subdirectory("${XMPP_PLATFORM_DIR}" "${CMAKE_BINARY_DIR}/xmpp-platform")
 endif()
 
+set(XMPP_REGIONQ_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../regionq"
+    CACHE PATH "Path to the regionq source tree")
+if(NOT TARGET regionq)
+    set(RQ_BUILD_TESTS OFF)
+    add_subdirectory("${XMPP_REGIONQ_DIR}" "${CMAKE_BINARY_DIR}/regionq")
+endif()
+
 set(XMP_MIGRATIONS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/sqlite/migrations")
 set(XMP_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(XMP_MIGRATIONS_HEADER
@@ -64,6 +71,7 @@ add_custom_command(
 add_library(xmpp_persistence STATIC
     src/xmp_version.c
     src/xmp_api.c
+    src/xmp_async.c
     src/xmp_util.c
     src/xmp_values.c
     src/sqlite/xmp_sqlite.c
@@ -79,7 +87,7 @@ target_include_directories(xmpp_persistence PUBLIC
 target_include_directories(xmpp_persistence PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${XMP_GENERATED_DIR})
-target_link_libraries(xmpp_persistence PRIVATE xmpp_sqlite xmpp_platform)
+target_link_libraries(xmpp_persistence PRIVATE xmpp_sqlite xmpp_platform regionq)
 if(NOT WIN32)
     target_link_libraries(xmpp_persistence PRIVATE Threads::Threads)
 endif()
@@ -202,4 +210,18 @@ if(XMP_BUILD_TESTS)
         target_link_libraries(test_concurrency PRIVATE Threads::Threads)
     endif()
     add_test(NAME xmp_concurrency COMMAND test_concurrency)
+
+    add_executable(test_async tests/test_async.c
+        tests/test_support.c)
+    target_link_libraries(test_async PRIVATE
+        xmpp_persistence xmpp_sqlite xmpp_platform)
+    target_include_directories(test_async PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_async PRIVATE
+        XMP_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+    if(NOT WIN32)
+        target_link_libraries(test_async PRIVATE Threads::Threads)
+    endif()
+    add_test(NAME xmp_async COMMAND test_async)
 endif()
